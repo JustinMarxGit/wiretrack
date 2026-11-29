@@ -199,6 +199,9 @@ class Api(private val session: Session) {
     suspend fun createSite(body: JsonObject) = send<Site>("POST", "/api/sites", body)
     suspend fun updateSite(id: String, body: JsonObject) = send<Site>("PUT", "/api/sites/$id", body)
 
+    suspend fun serverUpdate(refresh: Boolean = false) = get<ServerUpdate>("/api/system/update" + if (refresh) "?refresh=true" else "")
+    suspend fun startServerUpdate() = call("POST", "/api/system/update")
+
     fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
     fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")
 

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -62,6 +63,8 @@ sealed interface Sub {
     data class NewTicket(val site: io.github.justinmarxgit.wiretrack.data.Site?) : Sub
     data class Site(val id: String?) : Sub
     data class Media(val id: String, val kind: String, val number: String) : Sub
+    data object AppUpdate : Sub
+    data object Server : Sub
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -101,6 +104,8 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) },
             onBack = back)
         is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
+        Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)
+        Sub.Server -> return ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
         null -> {}
     }
 
@@ -144,6 +149,13 @@ private fun ComingSoon(tab: Tab) {
 @Composable
 private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> Unit) {
     val scope = rememberCoroutineScope()
+    var appUpdate by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.AppUpdates.Release?>(null) }
+    LaunchedEffect(Unit) {
+        // A quiet check at most twice a day; the App updates screen checks properly
+        if (app.appUpdates.enabled && System.currentTimeMillis() - app.appUpdates.checkedAt > 12 * 3600_000L) {
+            appUpdate = runCatching { app.appUpdates.check() }.getOrNull()
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         ErrorBox(error)
         if (me != null) {
@@ -163,7 +175,11 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             }
         }
         HorizontalDivider()
-        MenuRow("Server", app.session.serverUrl ?: "", Icons.Outlined.Dns) {}
+        MenuRow("Server", app.session.serverUrl ?: "", Icons.Outlined.Dns) { open(Sub.Server) }
+        if (app.appUpdates.enabled) {
+            MenuRow("App updates", appUpdate?.let { "Version ${it.name.ifBlank { it.tag }} is available" }
+                ?: "WireTrack ${BuildConfig.VERSION_NAME}", Icons.Outlined.SystemUpdate) { open(Sub.AppUpdate) }
+        }
         MenuRow("Sign out", null, Icons.AutoMirrored.Outlined.Logout) {
             scope.launch {
                 app.api.logout()

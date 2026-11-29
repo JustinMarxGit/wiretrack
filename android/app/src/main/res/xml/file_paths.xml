@@ -3,4 +3,5 @@
     <!-- Camera output before upload, and videos fetched for playback -->
     <cache-path name="camera" path="camera/" />
     <cache-path name="media" path="media/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

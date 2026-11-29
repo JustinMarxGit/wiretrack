@@ -186,3 +186,22 @@ data class Ticket(
     @SerialName("notes_list") val notesList: List<Note> = emptyList(),
     @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
 )
+
+// Server updates --------------------------------------------------------------------------------
+
+@Serializable
+data class LatestRelease(val tag: String = "", val name: String = "", val notes: String = "", val url: String = "")
+
+@Serializable
+data class UpdateProgress(val state: String = "", val step: String = "", val message: String = "",
+                          val from: String = "", val to: String = "", val at: Long = 0)
+
+@Serializable
+data class ServerUpdate(
+    val version: String,
+    val latest: LatestRelease? = null,
+    @SerialName("update_available") val updateAvailable: Boolean = false,
+    val requested: Boolean = false,
+    val progress: UpdateProgress? = null,
+    @SerialName("can_update") val canUpdate: Boolean = false,
+)

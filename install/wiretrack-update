@@ -6,6 +6,7 @@
 #   wiretrack-update --check      only report whether an update exists (exit 10 if one does)
 #   wiretrack-update --version v0.2.0   install a specific release
 #   wiretrack-update --branch main      follow a branch instead of releases (bleeding edge)
+#   (--from-app is added when an admin pressed "Update server" in the app)
 #
 # A database backup is made first. If the new version doesn't start, the previous code is
 # put back and the database is restored from that backup.
@@ -25,16 +26,17 @@ GN=$'\e[32m' YW=$'\e[33m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m'
 ok() { echo -e " ${GN}✓${CL} $*"; }
 info() { echo -e " ${BL}…${CL} $*"; }
 warn() { echo -e " ${YW}!${CL} $*"; }
-die() { echo -e " ${RD}✗${CL} $*" >&2; exit 1; }
+die() { echo -e " ${RD}✗${CL} $*" >&2; [[ -z ${started:-} ]] || progress failed "" "$*"; exit 1; }
 
 usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
-check_only=0 assume_yes=0 target="" branch=""
+check_only=0 assume_yes=0 target="" branch="" from_app=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) check_only=1 ;;
         -y | --yes) assume_yes=1 ;;
         --version) target="${2:?--version needs a tag like v0.2.0}"; shift ;;
         --branch) branch="${2:?--branch needs a name}"; shift ;;
+        --from-app) from_app=1 ;;
         -h | --help) usage ;;
         *) echo "Unknown option: $1"; usage 1 ;;
     esac
@@ -43,6 +45,21 @@ done
 
 [[ $EUID -eq 0 ]] || die "Run wiretrack-update as root."
 [[ -d $APP/.git ]] || die "$APP is not a git checkout. Was WireTrack installed with install.sh?"
+
+# The app shows these steps while the update runs (the server restarts part-way)
+PROGRESS="${WIRETRACK_DATA_DIR:-/var/lib/wiretrack}/update.json"
+progress() { # progress <running|done|failed> <step> [message]
+    python3 - "$PROGRESS" "$1" "$2" "${3:-}" "${current:-}" "${want:-}" <<'PY' || true
+import json, os, sys, time
+path, state, step, message, current, target = sys.argv[1:]
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump({"state": state, "step": step, "message": message, "from": current, "to": target,
+               "at": int(time.time())}, f)
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
 
 current="v$(cat "$APP/VERSION")"
 current_ref="$(git -C "$APP" describe --tags --always 2>/dev/null || echo unknown)"
@@ -85,11 +102,16 @@ else
 fi
 
 echo "WireTrack: $current ($current_ref) → $want"
+if [[ $from_app -eq 1 ]]; then
+    logger -t wiretrack-update "Update to $want asked for from the app" 2>/dev/null || true
+fi
 if [[ $assume_yes -eq 0 && -t 0 ]]; then
     read -r -p "Update now? WireTrack is unavailable for about a minute; phones keep working offline. [Y/n] " answer
     [[ ${answer:-y} =~ ^[Yy] ]] || exit 0
 fi
 
+started=1
+progress running backup "Backing up the database"
 info "Backing up the database first"
 backup_ok=1
 wiretrack-backup run --tag "before-$want" || { backup_ok=0; warn "The backup failed; continuing without one (no database rollback)."; }
@@ -99,6 +121,7 @@ previous="$(git -C "$APP" rev-parse HEAD)"
 rollback() {
     trap - ERR
     warn "The update failed. Going back to $current_ref"
+    progress running rollback "The new version didn't start. Going back to $current…"
     systemctl stop wiretrack.service || true
     git -C "$APP" checkout --quiet --force "$previous"
     bash "$APP/install/deploy.sh" || true
@@ -107,9 +130,10 @@ rollback() {
     else
         systemctl start wiretrack.service || true
     fi
-    die "WireTrack is back on $current_ref."
+    die "The update didn't work, so WireTrack went back to $current_ref. Nothing was lost."
 }
 
+progress running download "Downloading $want"
 info "Downloading $want"
 git -C "$APP" fetch --quiet --tags --force origin
 if [[ -n $branch ]]; then
@@ -121,8 +145,10 @@ else
 fi
 
 trap rollback ERR
+progress running install "Installing"
 info "Installing"
 bash "$APP/install/deploy.sh"
+progress running restart "Restarting WireTrack"
 systemctl restart wiretrack.service  # runs the database migrations first
 for _ in $(seq 1 60); do
     curl -fs "http://127.0.0.1:$PORT/api/status" >/dev/null && break
@@ -130,4 +156,5 @@ for _ in $(seq 1 60); do
 done
 curl -fs "http://127.0.0.1:$PORT/api/status" >/dev/null || false  # not up after a minute: roll back
 trap - ERR
+progress "done" "" "WireTrack is now on v$(cat "$APP/VERSION")."
 ok "WireTrack is now on v$(cat "$APP/VERSION") ($(git -C "$APP" describe --tags --always))"

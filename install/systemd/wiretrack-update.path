@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for update requests from the WireTrack app
+
+[Path]
+# The server (unprivileged) writes this file when an admin presses "Update server"
+PathExists=/var/lib/wiretrack/update-request
+Unit=wiretrack-update.service
+
+[Install]
+WantedBy=multi-user.target

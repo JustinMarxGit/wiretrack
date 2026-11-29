@@ -5,6 +5,19 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.2.0",
+        "title": "Tickets, sites, photos and the app",
+        "items": [
+            "Tickets numbered by day (20261129-1, 20261129-2, …) with a title, description, status, priority, "
+            "site and who it's assigned to.",
+            "Internal notes, and photos and videos taken in the app or picked from the phone. They're stored on "
+            "your NAS in a folder per ticket.",
+            "Work sites with the customer, phone number, notes and location. A site can be added right from a "
+            "new ticket.",
+            "The app checks for app updates, and admins can update the server from the app (Server in the More tab).",
+        ],
+    },
+    {
         "version": "0.1.1",
         "title": "Smoother install",
         "items": [

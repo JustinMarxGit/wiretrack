@@ -1,0 +1,8 @@
+[Unit]
+Description=Update WireTrack to the newest release (asked for from the app)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wiretrack-update -y --from-app
+# The request is consumed whatever happens, so a failed update doesn't loop
+ExecStopPost=/bin/rm -f /var/lib/wiretrack/update-request

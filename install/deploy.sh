@@ -45,3 +45,5 @@ EOF
 fi
 systemctl daemon-reload
 systemctl enable --quiet wiretrack.service wiretrack-backup.timer
+# "Update server" in the app; started here too so it works right after an update
+systemctl enable --quiet --now wiretrack-update.path
