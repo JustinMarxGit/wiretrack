@@ -50,7 +50,8 @@ PAGE = """<!doctype html>
     <div><dt>Version</dt><dd>{version}</dd></div>
   </dl>
   <p>{next}</p>
-  <p><a href="/api/docs">API documentation</a> · <a href="https://github.com/{repo}">Source code</a></p>
+  <p><a href="/admin">Web admin</a> · <a href="/api/docs">API documentation</a> ·
+     <a href="https://github.com/{repo}">Source code</a></p>
 </main>
 </body>
 </html>"""
