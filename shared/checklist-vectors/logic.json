@@ -1,0 +1,100 @@
+[
+  {
+    "name": "if / else if / else picks the first branch that matches",
+    "template": {"blocks": [
+      {"type": "step", "id": "kw", "label": "Size", "input": "number"},
+      {"type": "if", "id": "size", "branches": [
+        {"when": {"op": "gt", "left": {"step": "kw"}, "right": {"value": 10}}, "blocks": [
+          {"type": "step", "id": "big", "label": "Three-phase supply checked", "input": "check"}]},
+        {"when": {"op": "gt", "left": {"step": "kw"}, "right": {"value": 5}}, "blocks": [
+          {"type": "step", "id": "mid", "label": "60A breaker", "input": "check"}]}
+      ], "else": [
+        {"type": "step", "id": "small", "label": "40A breaker", "input": "check"}]}
+    ]},
+    "item": {}, "answers": {"kw": 8},
+    "visible": ["kw", "mid"], "complete": true
+  },
+  {
+    "name": "else when nothing matches",
+    "template": {"blocks": [
+      {"type": "step", "id": "kw", "label": "Size", "input": "number"},
+      {"type": "if", "id": "size", "branches": [
+        {"when": {"op": "gt", "left": {"step": "kw"}, "right": {"value": 10}}, "blocks": [
+          {"type": "step", "id": "big", "label": "Big", "input": "check"}]}
+      ], "else": [{"type": "step", "id": "small", "label": "Small", "input": "check"}]}
+    ]},
+    "item": {}, "answers": {"kw": "3.5"},
+    "visible": ["kw", "small"], "complete": true
+  },
+  {
+    "name": "an unanswered number makes comparisons false, so else applies",
+    "template": {"blocks": [
+      {"type": "step", "id": "kw", "label": "Size", "input": "number"},
+      {"type": "if", "id": "size", "branches": [
+        {"when": {"op": "le", "left": {"step": "kw"}, "right": {"value": 10}}, "blocks": [
+          {"type": "step", "id": "a", "label": "A", "input": "check"}]}
+      ], "else": [{"type": "step", "id": "b", "label": "B", "input": "check"}]}
+    ]},
+    "item": {}, "answers": {},
+    "visible": ["kw", "b"], "complete": true
+  },
+  {
+    "name": "and, or, not and brackets",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "A", "input": "yes_no"},
+      {"type": "step", "id": "b", "label": "B", "input": "number"},
+      {"type": "step", "id": "c", "label": "C", "input": "choice", "options": ["x", "y", "z"]},
+      {"type": "step", "id": "out", "label": "Out", "input": "check", "show_if": {"all": [
+        {"op": "eq", "left": {"step": "a"}, "right": {"value": "yes"}},
+        {"any": [
+          {"op": "between", "left": {"step": "b"}, "right": {"value": 1}, "right2": {"value": 5}},
+          {"not": {"op": "ne", "left": {"step": "c"}, "right": {"value": "Z"}}}
+        ]}
+      ]}}
+    ]},
+    "item": {}, "answers": {"a": "yes", "b": 9, "c": "z"},
+    "visible": ["a", "b", "c", "out"], "complete": true
+  },
+  {
+    "name": "and fails when one side fails",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "A", "input": "yes_no"},
+      {"type": "step", "id": "b", "label": "B", "input": "number"},
+      {"type": "step", "id": "out", "label": "Out", "input": "check", "show_if": {"all": [
+        {"op": "eq", "left": {"step": "a"}, "right": {"value": "yes"}},
+        {"op": "between", "left": {"step": "b"}, "right": {"value": 1}, "right2": {"value": 5}}
+      ]}}
+    ]},
+    "item": {}, "answers": {"a": "yes", "b": 6},
+    "visible": ["a", "b"], "complete": true
+  },
+  {
+    "name": "item fields and builtins",
+    "template": {"blocks": [
+      {"type": "step", "id": "three", "label": "Phase rotation", "input": "check", "required": true,
+       "show_if": {"op": "eq", "left": {"field": "phase"}, "right": {"value": "three"}}},
+      {"type": "step", "id": "sun", "label": "Sunsynk app paired", "input": "check",
+       "show_if": {"op": "contains", "left": {"field": "manufacturer"}, "right": {"value": "sunsynk"}}},
+      {"type": "step", "id": "sn", "label": "Serial on file", "input": "check",
+       "show_if": {"op": "answered", "left": {"field": "serial"}}}
+    ]},
+    "item": {"fields": {"phase": "Three"}, "manufacturer": "Sunsynk", "serial": null},
+    "answers": {},
+    "visible": ["three", "sun"], "complete": false
+  },
+  {
+    "name": "multi choice contains, empty and ne on unanswered",
+    "template": {"blocks": [
+      {"type": "step", "id": "m", "label": "Extras", "input": "multi", "options": ["Battery", "Generator", "Solar"]},
+      {"type": "step", "id": "gen", "label": "Changeover switch", "input": "check",
+       "show_if": {"op": "contains", "left": {"step": "m"}, "right": {"value": "generator"}}},
+      {"type": "step", "id": "e", "label": "Note", "input": "text"},
+      {"type": "step", "id": "if_empty", "label": "Shown while note is empty", "input": "check",
+       "show_if": {"op": "empty", "left": {"step": "e"}}},
+      {"type": "step", "id": "if_ne", "label": "Shown while note isn't 'ok'", "input": "check",
+       "show_if": {"op": "ne", "left": {"step": "e"}, "right": {"value": "ok"}}}
+    ]},
+    "item": {}, "answers": {"m": ["Battery", "Generator"]},
+    "visible": ["m", "gen", "e", "if_empty", "if_ne"], "complete": true
+  }
+]

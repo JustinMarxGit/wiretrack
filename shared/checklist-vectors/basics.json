@@ -1,0 +1,49 @@
+[
+  {
+    "name": "plain steps and required",
+    "template": {"blocks": [
+      {"type": "heading", "id": "h", "label": "Start"},
+      {"type": "step", "id": "a", "label": "Isolated", "input": "yes_no", "required": true},
+      {"type": "step", "id": "b", "label": "Comment", "input": "text"}
+    ]},
+    "item": {}, "answers": {},
+    "visible": ["a", "b"], "complete": false
+  },
+  {
+    "name": "optional steps don't block completion",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "Isolated", "input": "yes_no", "required": true},
+      {"type": "step", "id": "b", "label": "Comment", "input": "text"}
+    ]},
+    "item": {}, "answers": {"a": "yes"},
+    "visible": ["a", "b"], "complete": true
+  },
+  {
+    "name": "show_if on a yes/no answer",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "Battery fitted?", "input": "yes_no", "required": true},
+      {"type": "step", "id": "b", "label": "Battery serial", "input": "text", "required": true,
+       "show_if": {"op": "eq", "left": {"step": "a"}, "right": {"value": "yes"}}}
+    ]},
+    "item": {}, "answers": {"a": "no"},
+    "visible": ["a"], "complete": true
+  },
+  {
+    "name": "hidden steps' answers don't count",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "Battery fitted?", "input": "yes_no", "required": true},
+      {"type": "step", "id": "b", "label": "Battery serial", "input": "text", "required": true,
+       "show_if": {"op": "eq", "left": {"step": "a"}, "right": {"value": "yes"}}}
+    ]},
+    "item": {}, "answers": {"a": "yes"},
+    "visible": ["a", "b"], "complete": false
+  },
+  {
+    "name": "check steps",
+    "template": {"blocks": [
+      {"type": "step", "id": "a", "label": "Labelled DB", "input": "check", "required": true}
+    ]},
+    "item": {}, "answers": {"a": true},
+    "visible": ["a"], "complete": true
+  }
+]

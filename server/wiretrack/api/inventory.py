@@ -17,11 +17,23 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import audit, config
+from .. import audit, config, vault
 from ..auth import Caller, client_ip, now, requires
 from ..db import DB
 from ..errors import ApiError, bad_request, conflict, not_found
-from ..models import Category, Item, ItemConfig, ItemEvent, Media, Site, StockPlace, Ticket, User
+from ..models import (
+    Category,
+    Item,
+    ItemConfig,
+    ItemCredential,
+    ItemDocument,
+    ItemEvent,
+    Media,
+    Site,
+    StockPlace,
+    Ticket,
+    User,
+)
 from .media import _save, check_storage, remove_files, store
 from .work import can_see, media_json, tombstone
 
@@ -52,7 +64,7 @@ def _event(s: Session, item: Item, c: Caller, action: str, **details) -> None:
 
 def category_json(cat: Category, count: int | None = None) -> dict:
     out = {"id": str(cat.id), "name": cat.name, "parent_id": str(cat.parent_id) if cat.parent_id else None,
-           "fields": cat.fields, "rev": cat.rev}
+           "fields": cat.fields, "checklists": cat.checklists, "rev": cat.rev}
     if count is not None:
         out["items"] = count
     return out
@@ -93,6 +105,7 @@ class CategoryBody(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     parent_id: uuid.UUID | None = None
     fields: list[FieldDef] = []
+    checklists: list[uuid.UUID] = []  # templates new items in it start with
 
 
 def _clean_fields(fields: list[FieldDef]) -> list[dict]:
@@ -109,6 +122,15 @@ def _clean_fields(fields: list[FieldDef]) -> list[dict]:
         out.append({"key": key, "label": f.label.strip(), "type": f.type,
                     "options": [o.strip() for o in f.options if o.strip()], "unit": f.unit.strip()})
     return out
+
+
+def _template_ids(s: Session, ids: list[uuid.UUID]) -> list[str]:
+    from ..models import ChecklistTemplate
+    found = {t.id for t in s.scalars(select(ChecklistTemplate).where(ChecklistTemplate.id.in_(ids)))} if ids else set()
+    missing = set(ids) - found
+    if missing:
+        raise not_found("That checklist template")
+    return [str(i) for i in dict.fromkeys(ids)]
 
 
 def _check_parent(s: Session, cat_id: uuid.UUID | None, parent_id: uuid.UUID | None) -> None:
@@ -128,7 +150,8 @@ def create_category(body: CategoryBody, c: requires("categories.edit"), request:
     if body.id and (existing := s.get(Category, body.id)):
         return category_json(existing)
     _check_parent(s, body.id, body.parent_id)
-    cat = Category(name=body.name.strip(), parent_id=body.parent_id, fields=_clean_fields(body.fields))
+    cat = Category(name=body.name.strip(), parent_id=body.parent_id, fields=_clean_fields(body.fields),
+                   checklists=_template_ids(s, body.checklists))
     if body.id:
         cat.id = body.id
     s.add(cat)
@@ -146,6 +169,7 @@ def update_category(category_id: uuid.UUID, body: CategoryBody, c: requires("cat
         raise not_found("That category")
     _check_parent(s, cat.id, body.parent_id)
     cat.name, cat.parent_id, cat.fields = body.name.strip(), body.parent_id, _clean_fields(body.fields)
+    cat.checklists = _template_ids(s, body.checklists)
     s.flush()
     s.refresh(cat)
     return category_json(cat)
@@ -252,6 +276,7 @@ def list_items(c: Viewer, s: DB, q: str = "", category_id: uuid.UUID | None = No
                stock_place_id: uuid.UUID | None = None, site_id: uuid.UUID | None = None, ticket: str = "",
                tag: str = "", has_serial: bool | None = None, low: bool = False, manufacturer: str = "",
                installed_from: date | None = None, installed_to: date | None = None, sort: str = "updated",
+               open_checklist: bool = False,
                limit: int = Query(default=200, le=1000), offset: int = 0):
     query = select(Item)
     if q.strip():
@@ -281,6 +306,9 @@ def list_items(c: Viewer, s: DB, q: str = "", category_id: uuid.UUID | None = No
         query = query.where(Item.status == "in_stock", Item.low_stock.isnot(None), Item.quantity <= Item.low_stock)
     if manufacturer:
         query = query.where(func.lower(Item.manufacturer) == manufacturer.lower())
+    if open_checklist:
+        from ..models import ChecklistRun
+        query = query.where(Item.id.in_(select(ChecklistRun.item_id).where(ChecklistRun.status == "open")))
     if installed_from:
         query = query.where(Item.installed_at >= installed_from)
     if installed_to:
@@ -362,6 +390,8 @@ def create_item(body: ItemBody, c: Editor, request: Request, s: DB):
     s.add(item)
     s.flush()
     _event(s, item, c, "created", quantity=item.quantity, unit=item.unit, status=item.status)
+    from .checklists import start_category_checklists
+    start_category_checklists(s, c, item)
     s.refresh(item)
     return _render(s, [item])[0]
 
@@ -382,6 +412,12 @@ def get_item(item_id: uuid.UUID, c: Viewer, s: DB):
                                          .order_by(ItemEvent.at.desc(), ItemEvent.id.desc()).limit(200))]
     out["media_list"] = [media_json(m) for m in
                          s.scalars(select(Media).where(Media.item_id == item.id).order_by(Media.created_at))]
+    from .checklists import runs_summary
+    out["checklists"] = runs_summary(s, item.id)
+    out["documents"] = item_documents(s, item)
+    if c.has("inventory.passwords"):
+        out["logins"] = [credential_json(x) for x in s.scalars(
+            select(ItemCredential).where(ItemCredential.item_id == item.id).order_by(ItemCredential.label))]
     if c.has("inventory.configs"):
         configs = s.scalars(select(ItemConfig).where(ItemConfig.item_id == item.id)
                             .order_by(ItemConfig.name, ItemConfig.version.desc())).all()
@@ -417,6 +453,7 @@ def delete_item(item_id: uuid.UUID, c: requires("inventory.delete"), request: Re
     item = _item(s, item_id)
     media = s.scalars(select(Media).where(Media.item_id == item.id)).all()
     configs = s.scalars(select(ItemConfig).where(ItemConfig.item_id == item.id)).all()
+    docs = s.scalars(select(ItemDocument).where(ItemDocument.item_id == item.id)).all()
     for m in media:
         tombstone(s, "media", m.id)
     tombstone(s, "items", item.id)
@@ -429,6 +466,8 @@ def delete_item(item_id: uuid.UUID, c: requires("inventory.delete"), request: Re
     for cfg in configs:
         if cfg.path:
             (root / cfg.path).unlink(missing_ok=True)
+    for d in docs:
+        (root / d.path).unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -631,3 +670,181 @@ def ticket_parts(ticket_id: uuid.UUID, c: Viewer, s: DB):
         raise not_found("That ticket")
     return _render(s, list(s.scalars(select(Item).where(Item.ticket_id == t.id).order_by(Item.name))))
 
+
+
+# Device logins ---------------------------------------------------------------------------------------
+#
+# Passwords are vault-encrypted, never part of item lists or searches, and every time one is
+# shown it goes in the audit log.
+
+Passwords = requires("inventory.passwords")
+
+
+def credential_json(cred: ItemCredential, reveal: bool = False) -> dict:
+    out = {"id": str(cred.id), "label": cred.label, "username": cred.username, "address": cred.address,
+           "note": cred.note, "has_secret": bool(cred.secret), "updated_at": cred.updated_at}
+    if reveal:
+        out["secret"] = vault.decrypt(cred.secret)
+    return out
+
+
+@router.get("/items/{item_id}/logins")
+def list_logins(item_id: uuid.UUID, c: Passwords, s: DB):
+    item = _item(s, item_id)
+    return [credential_json(x) for x in
+            s.scalars(select(ItemCredential).where(ItemCredential.item_id == item.id).order_by(ItemCredential.label))]
+
+
+class LoginBody(BaseModel):
+    label: str = Field(min_length=1, max_length=100)
+    username: str = Field(default="", max_length=200)
+    secret: str | None = Field(default=None, max_length=500)  # None keeps the stored one when editing
+    address: str = Field(default="", max_length=300)
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/items/{item_id}/logins", status_code=201)
+def add_login(item_id: uuid.UUID, body: LoginBody, c: Passwords, request: Request, s: DB):
+    c.need("inventory.edit")
+    item = _item(s, item_id)
+    cred = ItemCredential(item_id=item.id, label=body.label.strip(), username=body.username.strip(),
+                          secret=vault.encrypt(body.secret or ""), address=body.address.strip(),
+                          note=body.note.strip(), created_by=c.user.id)
+    s.add(cred)
+    _event(s, item, c, "login_added", label=cred.label)
+    audit.record(s, "device_login_added", actor=c.user, ip=client_ip(request), target_type="item",
+                 target_id=item.id, label=cred.label)
+    s.flush()
+    s.refresh(cred)
+    return credential_json(cred)
+
+
+def _login(s: Session, login_id: uuid.UUID) -> ItemCredential:
+    cred = s.get(ItemCredential, login_id)
+    if cred is None:
+        raise not_found("That login")
+    return cred
+
+
+@router.put("/logins/{login_id}")
+def edit_login(login_id: uuid.UUID, body: LoginBody, c: Passwords, request: Request, s: DB):
+    c.need("inventory.edit")
+    cred = _login(s, login_id)
+    cred.label, cred.username = body.label.strip(), body.username.strip()
+    cred.address, cred.note = body.address.strip(), body.note.strip()
+    if body.secret is not None:
+        cred.secret = vault.encrypt(body.secret)
+    cred.updated_at = now()
+    audit.record(s, "device_login_changed", actor=c.user, ip=client_ip(request), target_type="item",
+                 target_id=cred.item_id, label=cred.label, password_changed=body.secret is not None)
+    s.flush()
+    s.refresh(cred)
+    return credential_json(cred)
+
+
+@router.post("/logins/{login_id}/reveal")
+def reveal_login(login_id: uuid.UUID, c: Passwords, request: Request, s: DB):
+    """Shows the password; a POST so it's never cached, and always audited."""
+    cred = _login(s, login_id)
+    audit.record(s, "device_login_shown", actor=c.user, ip=client_ip(request), target_type="item",
+                 target_id=cred.item_id, label=cred.label)
+    return credential_json(cred, reveal=True)
+
+
+@router.delete("/logins/{login_id}")
+def delete_login(login_id: uuid.UUID, c: Passwords, request: Request, s: DB):
+    c.need("inventory.edit")
+    cred = _login(s, login_id)
+    tombstone(s, "item_credentials", cred.id)
+    audit.record(s, "device_login_deleted", actor=c.user, ip=client_ip(request), target_type="item",
+                 target_id=cred.item_id, label=cred.label)
+    s.delete(cred)
+    return {"ok": True}
+
+
+# Documents (manuals, datasheets, certificates) --------------------------------------------------------
+
+DOC_MAX_BYTES = 200 * 1024 * 1024
+
+
+def _model_key(item: Item) -> str:
+    if not item.manufacturer.strip() or not item.model.strip():
+        return ""
+    return f"{item.manufacturer.strip().lower()}|{item.model.strip().lower()}"[:210]
+
+
+def document_json(d: ItemDocument, item_id: uuid.UUID) -> dict:
+    return {"id": str(d.id), "title": d.title, "filename": d.filename, "content_type": d.content_type,
+            "size": d.size, "shared": bool(d.model_key), "from_other_item": d.item_id != item_id,
+            "created_at": d.created_at}
+
+
+def item_documents(s: Session, item: Item) -> list[dict]:
+    """The item's own documents, then the ones shared by other items of the same model."""
+    key = _model_key(item)
+    q = select(ItemDocument).where(or_(ItemDocument.item_id == item.id,
+                                       ItemDocument.model_key == key if key else False))
+    docs = s.scalars(q.order_by(ItemDocument.item_id != item.id, func.lower(ItemDocument.title))).all()
+    return [document_json(d, item.id) for d in docs]
+
+
+@router.post("/items/{item_id}/documents", status_code=201)
+def upload_document(item_id: uuid.UUID, c: Editor, request: Request, s: DB, file: UploadFile = File(...),
+                    title: str = Form(default="", max_length=200), share_with_model: bool = Form(default=False)):
+    item = _item(s, item_id)
+    if share_with_model and not _model_key(item):
+        raise bad_request("Fill in the manufacturer and model first, so it can be shared with that model.")
+    root = check_storage()
+    doc_id = uuid.uuid4()
+    filename = os.path.basename(file.filename or "document")[:200] or "document"
+    rel = Path("inventory") / str(item.id) / "documents" / f"{doc_id}.bin"
+    size, head = _save(file, root / rel, DOC_MAX_BYTES)
+    from .media import sniff
+    kind = sniff(head)
+    ctype = "application/pdf" if head.startswith(b"%PDF-") else (kind[1] if kind and kind[0] == "photo" else
+                                                               "application/octet-stream")
+    d = ItemDocument(item_id=item.id, title=(title.strip() or filename.rsplit(".", 1)[0])[:200], filename=filename,
+                     content_type=ctype, size=size, path=str(rel),
+                     model_key=_model_key(item) if share_with_model else "", uploaded_by=c.user.id)
+    d.id = doc_id
+    s.add(d)
+    _event(s, item, c, "document_added", title=d.title)
+    audit.record(s, "document_added", actor=c.user, ip=client_ip(request), target_type="item", target_id=item.id,
+                 title=d.title, size=size)
+    s.flush()
+    s.refresh(d)
+    return document_json(d, item.id)
+
+
+@router.get("/documents/{doc_id}/file")
+def document_file(doc_id: uuid.UUID, c: Viewer, s: DB):
+    d = s.get(ItemDocument, doc_id)
+    if d is None:
+        raise not_found("That document")
+    path = config.MEDIA_DIR / d.path
+    if not path.is_file():
+        raise ApiError(503, "storage_unavailable", "The file isn't reachable (is the NAS connected?).")
+    safe = "".join(ch for ch in d.filename if ch.isalnum() or ch in "._- ") or "document"
+    # PDFs and photos can be shown; anything else is only ever downloaded. Nothing runs in a page.
+    inline = d.content_type == "application/pdf" or d.content_type.startswith("image/")
+    return FileResponse(path, media_type=d.content_type, headers={
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe}"',
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Cache-Control": "private, max-age=86400",
+    })
+
+
+@router.delete("/documents/{doc_id}")
+def delete_document(doc_id: uuid.UUID, c: Editor, request: Request, s: DB):
+    d = s.get(ItemDocument, doc_id)
+    if d is None:
+        raise not_found("That document")
+    if d.uploaded_by != c.user.id and not c.has("inventory.delete"):
+        raise ApiError(403, "forbidden", "You can only remove documents you added.")
+    tombstone(s, "item_documents", d.id)
+    audit.record(s, "document_deleted", actor=c.user, ip=client_ip(request), target_type="item", target_id=d.item_id,
+                 title=d.title)
+    s.delete(d)
+    s.flush()
+    (config.MEDIA_DIR / d.path).unlink(missing_ok=True)
+    return {"ok": True}

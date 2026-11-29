@@ -1,0 +1,44 @@
+[
+  {"name": "duplicate ids", "template": {"blocks": [
+    {"type": "step", "id": "a", "label": "A", "input": "check"},
+    {"type": "step", "id": "a", "label": "Again", "input": "check"}]}, "errors": ["duplicate_id"]},
+  {"name": "condition looks ahead", "template": {"blocks": [
+    {"type": "step", "id": "a", "label": "A", "input": "check",
+     "show_if": {"op": "answered", "left": {"step": "b"}}},
+    {"type": "step", "id": "b", "label": "B", "input": "check"}]}, "errors": ["forward_reference"]},
+  {"name": "unknown step", "template": {"blocks": [
+    {"type": "step", "id": "a", "label": "A", "input": "check", "show_if": {"op": "answered", "left": {"step": "zz"}}}
+  ]}, "errors": ["unknown_step"]},
+  {"name": "step inside a repeat isn't visible from outside", "template": {"blocks": [
+    {"type": "repeat", "id": "r", "label": "R", "times": {"value": 2}, "blocks": [
+      {"type": "step", "id": "x", "label": "X", "input": "number"}]},
+    {"type": "step", "id": "after", "label": "After", "input": "check", "show_if": {"op": "gt", "left": {"step": "x"}, "right": {"value": 1}}}
+  ]}, "errors": ["out_of_scope"]},
+  {"name": "choice without options", "template": {"blocks": [
+    {"type": "step", "id": "c", "label": "C", "input": "choice"}]}, "errors": ["no_options"]},
+  {"name": "bad operator and input", "template": {"blocks": [
+    {"type": "step", "id": "a", "label": "A", "input": "colour"},
+    {"type": "step", "id": "b", "label": "B", "input": "check", "show_if": {"op": "roughly", "left": {"value": 1}, "right": {"value": 2}}}
+  ]}, "errors": ["bad_input", "bad_operator"]},
+  {"name": "empty template", "template": {"blocks": []}, "errors": ["empty"]},
+  {"name": "too deep", "template": {"blocks": [
+    {"type": "if", "id": "i1", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i2", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i3", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i4", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i5", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i6", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i7", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i8", "branches": [{"when": {"value": true}, "blocks": [
+    {"type": "if", "id": "i9", "branches": [{"when": {"value": true}, "blocks": [
+      {"type": "step", "id": "deep", "label": "Deep", "input": "check"}
+    ]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}
+  ]}, "errors": ["too_deep"]},
+  {"name": "a valid template has no errors", "template": {"blocks": [
+    {"type": "step", "id": "n", "label": "N", "input": "number"},
+    {"type": "repeat", "id": "r", "label": "R", "times": {"step": "n"}, "blocks": [
+      {"type": "step", "id": "x", "label": "X", "input": "number"},
+      {"type": "step", "id": "y", "label": "Y", "input": "check", "show_if": {"op": "gt", "left": {"step": "x"}, "right": {"step": "n"}}}
+    ]}
+  ]}, "errors": []}
+]

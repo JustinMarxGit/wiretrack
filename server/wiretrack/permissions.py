@@ -18,6 +18,7 @@ PERMISSIONS: dict[str, dict[str, str]] = {
         "inventory.edit": "Add and edit items, allocate them to tickets",
         "inventory.delete": "Delete items",
         "inventory.configs": "See and edit device configurations",
+        "inventory.passwords": "See and edit device passwords",
     },
     "Sites": {
         "sites.view": "See work locations",
@@ -60,7 +61,7 @@ BUILTIN_ROLES = [
         "description": "Day-to-day work: tickets, inventory, sites, checklists and own time.",
         "permissions": sorted({
             "tickets.view", "tickets.view_all", "tickets.create", "tickets.edit", "tickets.assign",
-            "inventory.view", "inventory.edit", "inventory.configs",
+            "inventory.view", "inventory.edit", "inventory.configs", "inventory.passwords",
             "sites.view", "sites.edit", "categories.edit", "templates.edit", "time.track",
         }),
         "require_2fa": False,

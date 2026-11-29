@@ -158,3 +158,29 @@ def test_deleting_a_category_keeps_its_items(client, boss):
     item = _item(client, boss, category_id=child["id"])
     client.delete(f"/api/categories/{child['id']}", headers=boss)
     assert client.get(f"/api/items/{item['id']}", headers=boss).json()["category"]["name"] == "Electrical"
+
+
+def test_documents_and_sharing_by_model(client, boss):
+    a = _item(client, boss, name="Inverter A", quantity=1, unit="pcs", manufacturer="Sunsynk", model="SUN-8K")
+    b = _item(client, boss, name="Inverter B", quantity=1, unit="pcs", manufacturer="sunsynk", model="sun-8k")
+    other = _item(client, boss, name="Other", quantity=1, unit="pcs", manufacturer="Deye", model="SUN-8K")
+    pdf = b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+    r = client.post(f"/api/items/{a['id']}/documents", headers=boss, data={"title": "Installer manual",
+                    "share_with_model": "true"}, files={"file": ("manual.pdf", pdf, "application/pdf")})
+    assert r.status_code == 201 and r.json()["content_type"] == "application/pdf" and r.json()["shared"]
+    client.post(f"/api/items/{a['id']}/documents", headers=boss, data={"title": "CoC"},
+                files={"file": ("coc.docx", b"PK\x03\x04docx", "application/octet-stream")})
+    docs_b = client.get(f"/api/items/{b['id']}", headers=boss).json()["documents"]
+    assert [d["title"] for d in docs_b] == ["Installer manual"] and docs_b[0]["from_other_item"]
+    assert client.get(f"/api/items/{other['id']}", headers=boss).json()["documents"] == []
+    f = client.get(f"/api/documents/{r.json()['id']}/file", headers=boss)
+    assert f.content == pdf and f.headers["content-type"] == "application/pdf"
+    assert f.headers["content-disposition"].startswith("inline") and "sandbox" in f.headers["content-security-policy"]
+    word = next(d for d in client.get(f"/api/items/{a['id']}", headers=boss).json()["documents"] if d["title"] == "CoC")
+    w = client.get(f"/api/documents/{word['id']}/file", headers=boss)
+    assert w.headers["content-disposition"].startswith("attachment")
+    assert w.headers["content-type"] == "application/octet-stream"
+    # Sharing needs a manufacturer and model
+    plain = _item(client, boss, name="Plain")
+    assert client.post(f"/api/items/{plain['id']}/documents", headers=boss, data={"share_with_model": "true"},
+                       files={"file": ("x.pdf", pdf, "application/pdf")}).status_code == 400

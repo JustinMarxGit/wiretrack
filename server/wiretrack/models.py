@@ -331,6 +331,8 @@ class Category(Base):
     parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), index=True)
     # [{"key": "kw", "label": "Power (kW)", "type": "number|text|choice|yes_no|date", "options": [...]}]
     fields: Mapped[list] = mapped_column(nullable=False, default=list)
+    # Checklist templates every new item in this category starts with
+    checklists: Mapped[list] = mapped_column(nullable=False, default=list)
     created_at: Mapped[datetime] = _now()
     rev: Mapped[int] = _rev()
 
@@ -409,5 +411,74 @@ class ItemConfig(Base):
     size: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     note: Mapped[str] = mapped_column(String(300), default="", nullable=False)  # what changed
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class ItemCredential(Base):
+    """A login for a device (admin web page, PIN, Wi-Fi key). The secret is vault-encrypted."""
+    __tablename__ = "item_credentials"
+    id: Mapped[uuid.UUID] = _uuid()
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    username: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    secret: Mapped[str | None] = mapped_column(Text)  # vault-encrypted
+    address: Mapped[str] = mapped_column(String(300), default="", nullable=False)  # URL or IP
+    note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class ChecklistTemplate(Base):
+    """A reusable checklist with logic (format: shared/checklist-vectors/README.md)."""
+    __tablename__ = "checklist_templates"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    blocks: Mapped[list] = mapped_column(nullable=False, default=list)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class ChecklistRun(Base):
+    """A checklist being filled in for one item. It keeps a copy of the template as it was,
+    so changing the template later doesn't change checklists already started."""
+    __tablename__ = "checklist_runs"
+    id: Mapped[uuid.UUID] = _uuid()
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True)
+    template_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("checklist_templates.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    template_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    blocks: Mapped[list] = mapped_column(nullable=False, default=list)
+    # {"step key": {"value": ..., "by": "name", "at": "iso time"}}
+    answers: Mapped[dict] = mapped_column(nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(10), default="open", nullable=False, index=True)  # open, done
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class ItemDocument(Base):
+    """A file on an item: a manual, datasheet or certificate. Shared ones show on every item
+    with the same manufacturer and model, so a manual is uploaded once."""
+    __tablename__ = "item_documents"
+    id: Mapped[uuid.UUID] = _uuid()
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    path: Mapped[str] = mapped_column(String(300), nullable=False)
+    # Shared with every item of this manufacturer + model (lower-cased, "" when not shared)
+    model_key: Mapped[str] = mapped_column(String(210), default="", nullable=False, index=True)
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
     rev: Mapped[int] = _rev()

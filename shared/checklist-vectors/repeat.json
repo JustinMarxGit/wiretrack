@@ -1,0 +1,52 @@
+[
+  {
+    "name": "repeat as many times as an earlier answer",
+    "template": {"blocks": [
+      {"type": "step", "id": "n", "label": "Strings", "input": "number", "required": true},
+      {"type": "repeat", "id": "s", "label": "String", "times": {"step": "n"}, "blocks": [
+        {"type": "step", "id": "voc", "label": "Voc", "input": "number", "required": true},
+        {"type": "step", "id": "warn", "label": "Voc too high: check panel count", "input": "check", "required": true,
+         "show_if": {"op": "gt", "left": {"step": "voc"}, "right": {"value": 500}}}
+      ]}
+    ]},
+    "item": {}, "answers": {"n": 3, "voc@1": 420, "voc@2": 510},
+    "visible": ["n", "voc@1", "voc@2", "warn@2", "voc@3"], "complete": false
+  },
+  {
+    "name": "nested repeats",
+    "template": {"blocks": [
+      {"type": "repeat", "id": "b", "label": "Bank", "times": {"value": 2}, "blocks": [
+        {"type": "step", "id": "cells", "label": "Cells", "input": "number"},
+        {"type": "repeat", "id": "c", "label": "Cell", "times": {"step": "cells"}, "blocks": [
+          {"type": "step", "id": "v", "label": "Volts", "input": "number"}
+        ]}
+      ]}
+    ]},
+    "item": {}, "answers": {"cells@1": 2, "cells@2": 1},
+    "visible": ["cells@1", "v@1.1", "v@1.2", "cells@2", "v@2.1"], "complete": true
+  },
+  {
+    "name": "unanswered or silly counts",
+    "template": {"blocks": [
+      {"type": "step", "id": "n", "label": "N", "input": "number"},
+      {"type": "repeat", "id": "r", "label": "R", "times": {"step": "n"}, "blocks": [
+        {"type": "step", "id": "x", "label": "X", "input": "check"}]}
+    ]},
+    "item": {}, "answers": {"n": -4},
+    "visible": ["n"], "complete": true
+  },
+  {
+    "name": "if inside a repeat looks at the same round",
+    "template": {"blocks": [
+      {"type": "repeat", "id": "r", "label": "Circuit", "times": {"value": 2}, "blocks": [
+        {"type": "step", "id": "rcd", "label": "On RCD?", "input": "yes_no"},
+        {"type": "if", "id": "t", "branches": [
+          {"when": {"op": "eq", "left": {"step": "rcd"}, "right": {"value": "yes"}}, "blocks": [
+            {"type": "step", "id": "trip", "label": "Trip time (ms)", "input": "number", "max": 300}]}
+        ]}
+      ]}
+    ]},
+    "item": {}, "answers": {"rcd@1": "no", "rcd@2": "yes"},
+    "visible": ["rcd@1", "rcd@2", "trip@2"], "complete": true
+  }
+]
