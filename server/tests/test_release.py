@@ -28,3 +28,15 @@ def test_scripts_are_executable():
     for f in ["ct/wiretrack.sh", "install/install.sh", "install/deploy.sh", "install/wiretrack-setup",
               "install/wiretrack-update", "install/wiretrack-backup"]:
         assert (ROOT / f).stat().st_mode & 0o111, f
+
+
+def test_deploy_installs_every_unit_it_enables():
+    """v0.2.0 enabled wiretrack-update.path without copying *.path files; the update rolled back."""
+    import re
+    deploy = (ROOT / "install/deploy.sh").read_text()
+    units = {p.name for p in (ROOT / "install/systemd").iterdir()}
+    copied_exts = set(re.findall(r'install/systemd/\*\.(\w+)', deploy))
+    assert {u.rsplit(".", 1)[1] for u in units} <= copied_exts, f"deploy.sh doesn't copy: {units}"
+    for enabled in re.findall(r'systemctl enable [^\n]*', deploy):
+        for name in re.findall(r'(wiretrack[\w-]*\.(?:service|timer|path))', enabled):
+            assert name in units, f"{name} is enabled but doesn't exist"

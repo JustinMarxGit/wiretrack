@@ -65,7 +65,7 @@ run() {
     pg_as_service pg_dump --format=custom --no-owner --dbname="$(pg_url)" --file="$file.part" ||
         { rm -f "$file.part"; die "pg_dump failed"; }
     mv "$file.part" "$file"
-    ok "Database → $file ($(du -h "$file" | cut -f1))"
+    ok "Database → $file ($(du -h --apparent-size "$file" | cut -f1))"
 
     if [[ $(conf_get BACKUP_KEY) == yes ]]; then
         install -d -m 0700 "$DIR/key" 2>/dev/null || mkdir -p "$DIR/key"
@@ -119,7 +119,7 @@ list() {
     else
         ready
         ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null | while read -r f; do
-            printf '%s  %s\n' "$(du -h "$f" | cut -f1)" "$(basename "$f")"
+            printf '%s  %s\n' "$(du -h --apparent-size "$f" | cut -f1)" "$(basename "$f")"
         done
     fi
 }
@@ -133,7 +133,7 @@ restore() {
     fi
     if [[ -z $file ]]; then
         local items=() f
-        while read -r f; do items+=("$(basename "$f")" "$(du -h "$f" | cut -f1)"); done \
+        while read -r f; do items+=("$(basename "$f")" "$(du -h --apparent-size "$f" | cut -f1)"); done \
             < <(ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null)
         ((${#items[@]})) || die "There are no backups in $DIR/db."
         file="$(whiptail --title "Restore a backup" --menu "Which backup? Everything changed since then is lost." \

@@ -5,6 +5,14 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.2.1",
+        "title": "Updating works",
+        "items": [
+            "Fixed updating to 0.2.0, which stopped and went back to the old version (one file wasn't installed).",
+            "Backups show their real size.",
+        ],
+    },
+    {
         "version": "0.2.0",
         "title": "Tickets, sites, photos and the app",
         "items": [

@@ -23,7 +23,8 @@ cd /opt/wiretrack/server && exec sudo -E -u wiretrack /opt/wiretrack/.venv/bin/p
 EOF
 chmod 0755 /usr/local/bin/wiretrack
 
-install -m 0644 "$APP"/install/systemd/*.service "$APP"/install/systemd/*.timer /etc/systemd/system/
+install -m 0644 "$APP"/install/systemd/*.service "$APP"/install/systemd/*.timer "$APP"/install/systemd/*.path \
+    /etc/systemd/system/
 # Some containers can't give services their own mount namespace; then run without the sandbox
 dropin=/etc/systemd/system/wiretrack.service.d/no-sandbox.conf
 if systemd-run --quiet --wait --collect -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
