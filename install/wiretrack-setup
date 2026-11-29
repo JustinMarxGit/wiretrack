@@ -246,6 +246,28 @@ EOF
     conf_set BACKUP_S3_BUCKET "$bucket"
 }
 
+# Lists the shares on a NAS and lets the person pick one; prints the share name
+pick_share() { # pick_share host user pass
+    local auth list items=() name
+    auth="$(mktemp)"
+    chmod 0600 "$auth"
+    printf 'username=%s\npassword=%s\n' "$2" "$3" >"$auth"
+    list="$(smbclient -L "//$1" -A "$auth" -g 2>&1)" || true
+    rm -f "$auth"
+    if [[ $list == *LOGON_FAILURE* || $list == *ACCESS_DENIED* ]]; then
+        msg "NAS login" "$1 refused the username or password for $2."
+        return 1
+    fi
+    while IFS='|' read -r type name _; do
+        [[ $type == Disk && $name != *'$' ]] && items+=("$name" " ")
+    done <<<"$list"
+    if ((${#items[@]})); then
+        pick "Pick a share" "Shares on $1. WireTrack makes its own folder inside the one you pick:" "${items[0]}" "${items[@]}"
+    else
+        ask "Share" "Couldn't list the shares on $1. Share name:"
+    fi
+}
+
 # Interactive storage picker; kind is media or backup
 storage_menu() {
     local kind=$1 label choice
@@ -256,12 +278,17 @@ storage_menu() {
     choice="$(pick "Where do $label go?" "Where should WireTrack keep $label?" "$(conf_get "${kind^^}" smb)" "${items[@]}")" || return 1
     case $choice in
         smb)
-            local src user pass domain
-            src="$(ask "Samba share" "Share and folder, e.g. //192.168.1.10/Data/wiretrack/$kind" "$(conf_get "${kind^^}_SOURCE")")" || return 1
-            user="$(ask "Samba share" "Username:")" || return 1
-            pass="$(ask_secret "Samba share" "Password for $user:")" || return 1
-            domain="$(ask "Samba share" "Domain or workgroup (blank if none):")" || return 1
-            storage_smb "$kind" "$src" "$user" "$pass" "$domain" ;;
+            local host user pass share folder prev
+            prev="$(conf_get MEDIA_SOURCE)"
+            [[ $prev == //* ]] && prev="${prev#//}" && prev="${prev%%/*}" || prev=""
+            host="$(ask "NAS" "IP address (or name) of your NAS, e.g. 192.168.1.10:" "$prev")" || return 1
+            host="${host#//}"; host="${host%%/*}"
+            user="$(ask "NAS login" "Username on the NAS:")" || return 1
+            pass="$(ask_secret "NAS login" "Password for $user:")" || return 1
+            share="$(pick_share "$host" "$user" "$pass")" || return 1
+            folder="$(ask "Folder" "Folder on //$host/$share for WireTrack (made for you):" "wiretrack")" || return 1
+            folder="${folder#/}"; folder="${folder%/}"
+            storage_smb "$kind" "//$host/$share${folder:+/$folder}/$kind" "$user" "$pass" ;;
         nfs)
             local src
             src="$(ask "NFS export" "Export and folder, e.g. 192.168.1.10:/export/wiretrack/$kind")" || return 1
@@ -446,10 +473,21 @@ auto() {
         *) db_local ;;
     esac
     migrate
+    # A NAS that can't be reached right now never stops the install: fall back to this
+    # machine's disk and say so loudly; wiretrack-setup fixes it later
+    local trouble=""
     [[ -n $(conf_get MEDIA) || -n ${WT_MEDIA:-} ]] || WT_MEDIA=local
-    storage_auto media
+    if ! (storage_auto media); then
+        trouble+=" photos/videos"
+        storage_local media
+        apply_storage media
+    fi
     [[ -n $(conf_get BACKUP) || -n ${WT_BACKUP:-} ]] || WT_BACKUP=local
-    storage_auto backup
+    if ! (storage_auto backup); then
+        trouble+=" backups"
+        storage_local backup
+        apply_storage backup
+    fi
     backup_rules "${WT_BACKUP_KEEP_DAYS:-$(conf_get BACKUP_KEEP_DAYS 14)}" \
         "${WT_BACKUP_KEEP_WEEKS:-$(conf_get BACKUP_KEEP_WEEKS 8)}" "${WT_BACKUP_KEY:-$(conf_get BACKUP_KEY yes)}"
     [[ -z ${WT_BASE_URL:-} ]] || address "$WT_BASE_URL" "${WT_TRUSTED_PROXIES:-127.0.0.1}"
@@ -460,6 +498,11 @@ auto() {
     restart
     echo
     summary | sed 's/^/   /'
+    if [[ -n $trouble ]]; then
+        echo
+        warn "Couldn't use your share for:$trouble (see the error above). They're on this machine's disk for now."
+        warn "Fix it with: wiretrack-setup  (inside the container/VM)"
+    fi
 }
 
 first_run() {

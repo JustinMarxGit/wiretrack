@@ -13,8 +13,9 @@
 #   BRG  NET (dhcp or IP/CIDR)  GATE  IPV6 (auto|dhcp|none|IP/CIDR)  GATE6  DNS  SD  MAC  VLAN  MTU
 #   SSH (yes|no)  SSH_KEY (path to a public key file)  TAGS (a;b, or empty for none)  PORT  TZ  VERBOSE (yes|no)
 #   ADMIN_USER  ADMIN_PASSWORD  ADMIN_EMAIL
-#   MEDIA (smb|nfs|path|local)  MEDIA_SRC (//server/share/folder, server:/export, or /path)
-#   BACKUP (smb|nfs|path|local|none)  BACKUP_SRC  SMB_USER  SMB_PASS  BASE_URL  PROXY
+#   MEDIA (smb|nfs|path|local)  MEDIA_SRC (//nas/share/folder/media, server:/export, or /path; for smb,
+#   leaving it out asks for the NAS address and lists its shares)
+#   BACKUP (same|smb|nfs|path|local|none; same = the photos share)  BACKUP_SRC  SMB_USER  SMB_PASS  BASE_URL  PROXY
 #
 #   e.g.  TYPE=vm CTID=120 NET=192.168.1.50/24 GATE=192.168.1.1 bash -c "$(curl -fsSL …/ct/wiretrack.sh)"
 set -Eeuo pipefail
@@ -129,7 +130,7 @@ defaults() {
     ADMIN_EMAIL="${ADMIN_EMAIL:-}"
     MEDIA="${MEDIA:-smb}"
     MEDIA_SRC="${MEDIA_SRC:-}"
-    BACKUP="${BACKUP:-smb}"
+    BACKUP="${BACKUP:-same}"
     BACKUP_SRC="${BACKUP_SRC:-}"
     SMB_USER="${SMB_USER:-}"
     SMB_PASS="${SMB_PASS:-}"
@@ -382,33 +383,34 @@ wt_media() {
         choose MEDIA "Photos and videos" "Where should WireTrack keep photos and videos?" smb "Samba / Windows share on a NAS" \
             nfs "NFS export" path "A folder (e.g. a mount point you add yourself)" local "The server's own disk" || return 1
     fi
+    if [[ $MEDIA == smb ]]; then
+        if preset MEDIA_SRC; then smb_login && smb_verify MEDIA_SRC; else smb_find MEDIA_SRC media; fi
+        return
+    fi
     wt_source MEDIA MEDIA_SRC "photos and videos" "media"
 }
 wt_backup() {
     if ! preset BACKUP; then
+        local items=()
+        [[ $MEDIA == smb ]] && items+=(same "Same NAS share: //$SMB_HOST/$SMB_SHARE/${SMB_FOLDER:-wiretrack}/backups")
+        items+=(smb "A different Samba share" nfs "NFS export" path "A folder" local "The server's own disk (not a real backup)"
+            none "No backups")
+        [[ $MEDIA != smb && $BACKUP == same ]] && BACKUP=smb
         choose BACKUP "Backups" "Where should nightly backups go?\n(The database runs on the server's own disk; backups put a copy on your NAS.)" \
-            smb "Samba / Windows share on a NAS" nfs "NFS export" path "A folder" local "The server's own disk (not a real backup)" \
-            none "No backups" || return 1
+            "${items[@]}" || return 1
     fi
-    [[ $BACKUP == none ]] && return 0
-    if [[ $BACKUP == smb && $MEDIA == smb && -z $BACKUP_SRC ]]; then
-        BACKUP_SRC="${MEDIA_SRC%/*}/backups"  # same share, next to the media folder
-    fi
+    case $BACKUP in
+        none) return 0 ;;
+        same) BACKUP_SRC="//$SMB_HOST/$SMB_SHARE/${SMB_FOLDER:-wiretrack}/backups"; return 0 ;;
+        smb)
+            if preset BACKUP_SRC; then smb_login && smb_verify BACKUP_SRC; else smb_find BACKUP_SRC backups; fi
+            return ;;
+    esac
     wt_source BACKUP BACKUP_SRC "backups" "backups"
 }
-wt_source() { # wt_source KINDVAR SRCVAR label folder
+wt_source() { # wt_source KINDVAR SRCVAR label folder (NFS and folders)
     local kind=${!1} srcvar=$2 label=$3 folder=$4
     case $kind in
-        smb)
-            preset "$srcvar" || { ask "$srcvar" "Samba share" "Share and folder for $label, e.g. //192.168.1.10/Data/wiretrack/$folder" || return 1; }
-            [[ ${!srcvar} =~ ^(//|\\\\|smb://)[^/\\]+[/\\][^/\\]+ ]] || { bad "Use the form //server/share/folder"; return 2; }
-            if [[ -z $SMB_USER ]] || ! preset SMB_USER; then
-                preset SMB_USER || { ask SMB_USER "Samba share" "Username for the share:" || return 1; }
-            fi
-            if [[ -z $SMB_PASS ]]; then
-                SMB_PASS="$(whiptail --backtitle "$BACKTITLE" --title "Samba share" --cancel-button Back --passwordbox \
-                    "Password for $SMB_USER:" 9 70 3>&1 1>&2 2>&3)" || return 1
-            fi ;;
         nfs)
             preset "$srcvar" || { ask "$srcvar" "NFS export" "Export and folder for $label, e.g. 192.168.1.10:/export/wiretrack/$folder" || return 1; }
             [[ ${!srcvar} == *:/* ]] || { bad "Use the form server:/export/folder"; return 2; } ;;
@@ -418,6 +420,98 @@ wt_source() { # wt_source KINDVAR SRCVAR label folder
         local) ;;
     esac
 }
+
+# Samba: the NAS address and a login is all it takes. Proxmox's own share scan lists the
+# shares to pick from, and the install creates <folder>/media and <folder>/backups on it.
+SMB_HOST="" SMB_SHARE="" SMB_FOLDER=""
+
+smb_login() {
+    preset SMB_USER || { ask SMB_USER "NAS login" "Username on the NAS:" || return 1; }
+    [[ -n $SMB_USER ]] || { bad "Enter the username."; return 2; }
+    if [[ -z $SMB_PASS ]]; then
+        SMB_PASS="$(whiptail --backtitle "$BACKTITLE" --title "NAS login" --cancel-button Back --passwordbox \
+            "Password for $SMB_USER:" 9 70 3>&1 1>&2 2>&3)" || return 1
+    fi
+}
+
+# Prints "share<TAB>description" lines; returns 1 (with SMB_ERROR set) if the NAS says no
+smb_shares() { # smb_shares host
+    local out
+    SMB_ERROR=""
+    if ! out="$(pvesh get "/nodes/$(hostname -s)/scan/cifs" --server "$1" --username "$SMB_USER" \
+        --password "$SMB_PASS" --output-format json 2>&1)"; then
+        case $out in
+            *LOGON_FAILURE* | *ACCESS_DENIED* | *WRONG_PASSWORD* | *ACCOUNT_*) SMB_ERROR=login ;;
+            *) SMB_ERROR="${out:0:300}" ;;
+        esac
+        return 1
+    fi
+    python3 -c 'import json,sys
+for s in json.load(sys.stdin):
+    if not s.get("share","").endswith("$"):
+        print(s["share"] + "\t" + (s.get("description") or ""))' <<<"$out"
+}
+
+smb_find() { # smb_find SRCVAR subfolder
+    local srcvar=$1 sub=$2 list
+    [[ -n $SMB_HOST ]] || SMB_HOST="${NAS_GUESS:-}"
+    ask SMB_HOST "NAS address" "IP address (or name) of your NAS, e.g. 192.168.1.10:" || return 1
+    SMB_HOST="${SMB_HOST#smb://}"
+    SMB_HOST="${SMB_HOST#//}"
+    SMB_HOST="${SMB_HOST%%/*}"
+    [[ $SMB_HOST =~ ^[A-Za-z0-9.:_-]+$ ]] || { bad "Enter just the address, e.g. 192.168.1.10"; return 2; }
+    smb_login || return
+    msg_info "Looking for shares on $SMB_HOST"
+    if ! list="$(smb_shares "$SMB_HOST")"; then
+        stop_spinner; printf '\r\e[K'
+        if [[ $SMB_ERROR == login ]]; then
+            bad "$SMB_HOST refused the username or password for $SMB_USER."
+            SMB_PASS=""
+        else
+            bad "Couldn't list the shares on $SMB_HOST:\n$SMB_ERROR"
+        fi
+        return 2
+    fi
+    stop_spinner; printf '\r\e[K'
+    local items=() name desc
+    while IFS=$'\t' read -r name desc; do
+        [[ -n $name ]] && items+=("$name" "${desc:- }")
+    done <<<"$list"
+    if ((${#items[@]})); then
+        SMB_SHARE="${SMB_SHARE:-${items[0]}}"
+        choose SMB_SHARE "Pick a share" "Shares on $SMB_HOST. WireTrack makes its own folder inside the one you pick:" "${items[@]}" || return 1
+    else
+        ask SMB_SHARE "Share" "No shares were listed on $SMB_HOST. Share name:" || return 1
+    fi
+    [[ -n $SMB_FOLDER ]] || SMB_FOLDER=wiretrack
+    ask SMB_FOLDER "Folder" "Folder on //$SMB_HOST/$SMB_SHARE for WireTrack (made for you, with \"media\" and \"backups\" inside):" || return 1
+    SMB_FOLDER="${SMB_FOLDER#/}"
+    SMB_FOLDER="${SMB_FOLDER%/}"
+    printf -v "$srcvar" '%s' "//$SMB_HOST/$SMB_SHARE${SMB_FOLDER:+/$SMB_FOLDER}/$sub"
+}
+
+# For a share given in full (MEDIA_SRC/BACKUP_SRC preset): check it exists, fix its spelling
+smb_verify() { # smb_verify SRCVAR
+    local srcvar=$1 src host share list exact
+    src="${!srcvar//\\//}"
+    src="${src#smb:}"
+    src="${src#//}"
+    host="${src%%/*}"
+    share="${src#*/}"
+    share="${share%%/*}"
+    list="$(smb_shares "$host")" || {
+        [[ $SMB_ERROR == login ]] && { bad "$host refused the username or password for $SMB_USER."; exit 1; }
+        return 0  # can't scan from here; the install checks it again
+    }
+    exact="$(cut -f1 <<<"$list" | grep -Fxi -- "$share" | head -n1 || true)"
+    [[ -n $exact ]] || { bad "There's no share called \"$share\" on $host. Shares there: $(cut -f1 <<<"$list" | paste -sd, | sed 's/,/, /g')"; exit 1; }
+    SMB_HOST="$host" SMB_SHARE="$exact"
+    local rest="${src#"$host/$share"}"
+    SMB_FOLDER="${rest#/}"
+    SMB_FOLDER="${SMB_FOLDER%/*}"
+    printf -v "$srcvar" '%s' "//$host/$exact$rest"
+}
+
 wt_address() {
     preset BASE_URL || { ask BASE_URL "Public address" "The address phones will use, through your reverse proxy.\nExample: https://wiretrack.example.com\nLeave blank to set it later (wiretrack-setup)." || return 1; }
     [[ -z $BASE_URL || $BASE_URL =~ ^https?://[^/]+/?$ ]] || { bad "Use the form https://wiretrack.example.com"; return 2; }
@@ -450,12 +544,12 @@ setup_env() {
     q WT_ADMIN_PASSWORD "$ADMIN_PASSWORD"
     q WT_ADMIN_EMAIL "$ADMIN_EMAIL"
     q WT_MEDIA "$MEDIA"
-    q WT_BACKUP "$BACKUP"
+    q WT_BACKUP "$([[ $BACKUP == same ]] && echo smb || echo "$BACKUP")"
     local k src
     for k in MEDIA BACKUP; do
         src="${k}_SRC"
         case ${!k} in
-            smb) q "WT_${k}_SMB" "${!src}"; q "WT_${k}_SMB_USER" "$SMB_USER"; q "WT_${k}_SMB_PASS" "$SMB_PASS" ;;
+            smb | same) q "WT_${k}_SMB" "${!src}"; q "WT_${k}_SMB_USER" "$SMB_USER"; q "WT_${k}_SMB_PASS" "$SMB_PASS" ;;
             nfs) q "WT_${k}_NFS" "${!src}" ;;
             path) q "WT_${k}_PATH" "${!src}" ;;
         esac
