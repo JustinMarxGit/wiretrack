@@ -79,6 +79,8 @@ class User(Base):
     created_at: Mapped[datetime] = _now()
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The person's own look (colours, fonts, layout), saved filters and app choices; follows them to every phone
+    prefs: Mapped[dict] = mapped_column(nullable=False, default=dict, server_default=text("'{}'::jsonb"))
 
     role: Mapped[Role] = relationship(lazy="selectin")
 
@@ -481,4 +483,35 @@ class ItemDocument(Base):
     model_key: Mapped[str] = mapped_column(String(210), default="", nullable=False, index=True)
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+# Time ----------------------------------------------------------------------------------------------
+
+class SiteVisit(Base):
+    """Someone was at a site, noticed by the phone (geofence) or entered by hand. Open while still there."""
+    __tablename__ = "site_visits"
+    id: Mapped[uuid.UUID] = _uuid()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), nullable=False, index=True)
+    entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str] = mapped_column(String(10), default="auto", nullable=False)  # auto, manual
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class TimeEntry(Base):
+    """Time someone worked. A running timer is an entry without an end."""
+    __tablename__ = "time_entries"
+    id: Mapped[uuid.UUID] = _uuid()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), index=True)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(10), default="manual", nullable=False)  # manual, timer, suggested
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
     rev: Mapped[int] = _rev()

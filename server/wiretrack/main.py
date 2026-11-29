@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import bootstrap, config, db, home
-from .api import admin, auth_routes, checklists, inventory, me, media, system, work
+from .api import admin, auth_routes, checklists, inventory, me, media, prefs, system, time, work
 
 log = logging.getLogger("wiretrack")
 
@@ -39,7 +39,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="WireTrack", version=config.VERSION, lifespan=lifespan, docs_url="/api/docs",
                   redoc_url=None, openapi_url="/api/openapi.json")
     for r in (home.router, auth_routes.router, me.router, admin.router, work.router, media.router,
-              system.router, inventory.router, checklists.router):
+              system.router, inventory.router, checklists.router, time.router, prefs.router):
         app.include_router(r)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 

@@ -17,6 +17,14 @@ DEFAULTS: dict[str, dict] = {
         # How often an SSO session asks the identity provider whether the person still has access
         "sso_recheck_minutes": 15,
     },
+    "time": {
+        # Visits closer together than this count as one (popping out to the van)
+        "merge_gap_minutes": 5,
+        # Shorter visits are ignored (driving past)
+        "min_visit_minutes": 3,
+    },
+    # The look everyone starts with; each person can change their own in the app
+    "look": {},
 }
 
 
