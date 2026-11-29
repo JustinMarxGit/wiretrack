@@ -8,6 +8,8 @@ rolls back if it doesn't start, and reports each step in DATA_DIR/update.json.
 
 import json
 import os
+import shutil
+import threading
 import time
 
 import httpx
@@ -19,7 +21,8 @@ from ..errors import ApiError
 
 router = APIRouter(prefix="/api/system")
 
-_latest: dict = {"at": 0.0, "value": None}
+_latest: dict = {"at": 0.0, "value": None, "checking": False}
+_lock = threading.Lock()
 CACHE_SECONDS = 600
 # Tests swap in an httpx.MockTransport
 transport: httpx.BaseTransport | None = None
@@ -32,13 +35,20 @@ def _parse(v: str) -> tuple:
     return tuple(parts)
 
 
+def _client() -> httpx.Client:
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": f"WireTrack/{config.VERSION}"}
+    # IPv4 only: containers often get an IPv6 address with no route out, and every request would
+    # first wait for IPv6 to time out
+    t = transport or httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
+    return httpx.Client(timeout=httpx.Timeout(8, connect=4), transport=t, headers=headers)
+
+
 def latest_release(force: bool = False) -> dict | None:
     """Newest full GitHub release (test builds are pre-releases and never offered to servers)."""
     if not force and _latest["value"] is not None and time.monotonic() - _latest["at"] < CACHE_SECONDS:
         return _latest["value"]
     try:
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": f"WireTrack/{config.VERSION}"}
-        with httpx.Client(timeout=10, transport=transport, headers=headers) as c:
+        with _client() as c:
             r = c.get(f"https://api.github.com/repos/{config.REPO}/releases/latest")
         if r.status_code != 200:
             return None
@@ -51,6 +61,25 @@ def latest_release(force: bool = False) -> dict | None:
         return None
     _latest.update(at=time.monotonic(), value=value)
     return value
+
+
+def refresh_in_background(force: bool = False) -> bool:
+    """Starts a GitHub check unless one is running or the answer is fresh. True while checking."""
+    fresh = _latest["value"] is not None and time.monotonic() - _latest["at"] < CACHE_SECONDS
+    with _lock:
+        if _latest["checking"]:
+            return True
+        if fresh and not force:
+            return False
+        _latest["checking"] = True
+
+    def run():
+        try:
+            latest_release(force=True)
+        finally:
+            _latest["checking"] = False
+    threading.Thread(target=run, daemon=True, name="release-check").start()
+    return True
 
 
 def _progress() -> dict | None:
@@ -71,8 +100,11 @@ def update_status(c: CurrentCaller, refresh: bool = False):
     out = {"version": config.VERSION}
     if not c.has("settings.manage"):
         return out
-    latest = latest_release(force=refresh)
+    # Answers straight away; the GitHub check runs in the background and the app asks again
+    checking = refresh_in_background(force=refresh)
+    latest = _latest["value"]
     out.update({
+        "checking": checking,
         "latest": latest,
         "update_available": bool(latest and latest["tag"] and _parse(latest["tag"]) > _parse(config.VERSION)),
         "requested": _requested(),
@@ -103,3 +135,62 @@ def start_update(c: requires("settings.manage"), request: Request):
         audit.record(s, "server_update_requested", actor=c.user, ip=client_ip(request), to=latest["tag"],
                      current=config.VERSION)
     return {"ok": True, "to": latest["tag"]}
+
+
+# Storage --------------------------------------------------------------------------------------
+
+def _setup_conf() -> dict:
+    out = {}
+    try:
+        for line in open("/etc/wiretrack/setup.conf"):
+            if "=" in line:
+                k, v = line.rstrip("\n").split("=", 1)
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _place(path, kind: str, source: str) -> dict:
+    info = {"path": str(path), "kind": kind or "local", "source": source, "connected": None, "writable": False,
+            "free": None, "total": None}
+    mount = "/mnt/wiretrack/media" if "/mnt/wiretrack/media" in str(path) else \
+        "/mnt/wiretrack/backup" if "/mnt/wiretrack/backup" in str(path) else None
+    if kind in ("smb", "nfs") and mount:
+        try:
+            os.listdir(mount)  # wakes the automount
+        except OSError:
+            pass
+        info["connected"] = os.path.ismount(mount)
+    try:
+        info["writable"] = os.access(path, os.W_OK)
+        u = shutil.disk_usage(path)
+        info["free"], info["total"] = u.free, u.total
+    except OSError:
+        pass
+    return info
+
+
+@router.get("/storage")
+def storage(c: requires("settings.manage")):
+    """Where photos and backups really go, so a NAS that isn't in use is noticed."""
+    conf = _setup_conf()
+    media = _place(config.MEDIA_DIR, conf.get("MEDIA", ""), conf.get("MEDIA_SOURCE", str(config.MEDIA_DIR)))
+    backups = _place(config.BACKUP_DIR, conf.get("BACKUP", ""), conf.get("BACKUP_SOURCE", str(config.BACKUP_DIR)))
+    try:
+        backups["last"] = (config.DATA_DIR / "last-backup").read_text().strip()
+    except OSError:
+        backups["last"] = None
+    warnings = []
+    if media["kind"] == "local":
+        warnings.append("Photos and videos are on the server's own disk, not a NAS. Run wiretrack-setup to move them.")
+    elif media["connected"] is False:
+        warnings.append("The photo share isn't connected. Check the NAS, then run wiretrack-setup.")
+    if conf.get("BACKUP") == "none":
+        warnings.append("Backups are turned off.")
+    elif backups["kind"] == "local":
+        warnings.append("Backups are on the server's own disk, so they'd be lost with it. Run wiretrack-setup to "
+                        "send them to a NAS.")
+    elif backups["connected"] is False:
+        warnings.append("The backup share isn't connected.")
+    return {"media": media, "backups": backups, "warnings": warnings}

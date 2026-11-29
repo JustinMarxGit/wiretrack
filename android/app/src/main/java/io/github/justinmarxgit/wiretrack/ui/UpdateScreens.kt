@@ -99,7 +99,11 @@ fun ServerScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
     var outcome by remember { mutableStateOf<String?>(null) }
     var unreachable by remember { mutableStateOf(false) }
     var refresh by remember { mutableStateOf(false) }
+    var storage by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.StorageStatus?>(null) }
 
+    LaunchedEffect(isAdmin) {
+        if (isAdmin) storage = runCatching { app.api.storage() }.getOrNull()
+    }
     LaunchedEffect(Unit) {
         while (true) {
             try {
@@ -124,7 +128,7 @@ fun ServerScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
                 // The server restarts part-way through an update; keep trying quietly
                 if (target != null) unreachable = true else error = e.friendly()
             }
-            delay(if (target != null) 2000 else 30000)
+            delay(if (target != null || info?.checking == true) 1500 else 30000)
         }
     }
 
@@ -176,10 +180,43 @@ fun ServerScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
                 Muted("A backup of the database is made first. If the new version doesn't start, the server goes back to " +
                     "the old one by itself.")
             }
+            i.checking -> Muted("Checking for updates…")
             else -> {
                 NoteBox("The server has the newest version.")
-                SecondButton("Check again", { refresh = true; info = null })
+                SecondButton("Check again", { refresh = true; info = i.copy(checking = true) })
             }
         }
+        storage?.let { st ->
+            Text("Storage", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            st.warnings.forEach { ErrorBox(it) }
+            StorageRow("Photos and videos", st.media)
+            StorageRow("Backups", st.backups)
+            st.backups.last?.let { Muted("Last backup: ${shortTime(it)}") }
+        }
     }
+}
+
+private fun bytes(n: Long?): String = when {
+    n == null -> "?"
+    n >= 1L shl 40 -> "%.1f TB".format(n / (1L shl 40).toDouble())
+    n >= 1L shl 30 -> "%.1f GB".format(n / (1L shl 30).toDouble())
+    else -> "%d MB".format(n / (1L shl 20))
+}
+
+@Composable
+private fun StorageRow(label: String, place: io.github.justinmarxgit.wiretrack.data.StoragePlace) {
+    val where = when (place.kind) {
+        "smb" -> "NAS (Samba): ${place.source}"
+        "nfs" -> "NAS (NFS): ${place.source}"
+        "s3" -> "S3: ${place.source}"
+        "path" -> "Folder: ${place.source}"
+        "none" -> "Turned off"
+        else -> "The server's own disk"
+    }
+    val state = when {
+        place.connected == false -> "not connected"
+        place.free != null -> "${bytes(place.free)} free"
+        else -> ""
+    }
+    ListItem(headlineContent = { Text(label) }, supportingContent = { Text(where + if (state.isNotBlank()) " · $state" else "") })
 }

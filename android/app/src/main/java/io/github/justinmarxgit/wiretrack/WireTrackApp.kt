@@ -20,6 +20,9 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
     /** wiretrack://auth/callback links from the browser after single sign-on */
     val ssoReturns = MutableSharedFlow<android.net.Uri>(replay = 1, extraBufferCapacity = 1)
 
+    /** Text shared to WireTrack from a maps app, waiting to become a site */
+    val sharedPlace = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     // Thumbnails and photos load through the API client, so they carry the sign-in token
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .components { add(OkHttpNetworkFetcherFactory(callFactory = { api.client })) }

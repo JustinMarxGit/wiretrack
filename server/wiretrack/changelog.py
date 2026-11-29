@@ -5,6 +5,20 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.2.2",
+        "title": "Sites from Google Maps or Waze, deleting tickets",
+        "items": [
+            "In Google Maps or Waze, find a place, tap Share and pick WireTrack: it becomes a new site (or updates "
+            "one) with the address and exact location.",
+            "Sites have Find in Google Maps or Waze and Look up this address buttons, and Directions lets you "
+            "choose the maps app.",
+            "Admins can delete a ticket. Typing the ticket number again is needed, so it can't happen by accident.",
+            "More → Server shows where photos and backups are kept and warns when they aren't on a NAS. "
+            "Checking for server updates no longer keeps you waiting.",
+            "wiretrack-setup moves photos already uploaded when you change where they're kept.",
+        ],
+    },
+    {
         "version": "0.2.1",
         "title": "Updating works",
         "items": [

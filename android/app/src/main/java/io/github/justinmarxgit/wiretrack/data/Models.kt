@@ -197,8 +197,17 @@ data class UpdateProgress(val state: String = "", val step: String = "", val mes
                           val from: String = "", val to: String = "", val at: Long = 0)
 
 @Serializable
+data class StoragePlace(val path: String = "", val kind: String = "local", val source: String = "",
+                        val connected: Boolean? = null, val writable: Boolean = false, val free: Long? = null,
+                        val total: Long? = null, val last: String? = null)
+
+@Serializable
+data class StorageStatus(val media: StoragePlace, val backups: StoragePlace, val warnings: List<String> = emptyList())
+
+@Serializable
 data class ServerUpdate(
     val version: String,
+    val checking: Boolean = false,
     val latest: LatestRelease? = null,
     @SerialName("update_available") val updateAvailable: Boolean = false,
     val requested: Boolean = false,

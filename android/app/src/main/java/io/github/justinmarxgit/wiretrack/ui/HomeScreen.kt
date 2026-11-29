@@ -33,6 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ sealed interface Sub {
     data class Media(val id: String, val kind: String, val number: String) : Sub
     data object AppUpdate : Sub
     data object Server : Sub
+    data class SharedPlace(val text: String) : Sub
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -87,6 +89,11 @@ fun HomeScreen(app: WireTrackApp) {
         try { me = app.api.me(); meError = null } catch (e: Exception) { meError = e.friendly() }
     }
     val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
+    // A place shared from Google Maps or Waze opens straight away
+    val shared by app.sharedPlace.collectAsState()
+    LaunchedEffect(shared) {
+        shared?.let { stack.add(Sub.SharedPlace(it)); app.sharedPlace.value = null }
+    }
     BackHandler(enabled = stack.isNotEmpty()) { back() }
 
     when (val top = stack.lastOrNull()) {
@@ -97,7 +104,7 @@ fun HomeScreen(app: WireTrackApp) {
         Sub.NewUser -> return NewUserScreen(app, onBack = back)
         is Sub.User -> return UserScreen(app, top.id, me, onBack = back)
         is Sub.Ticket -> return TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
-            open = { stack.add(it) }, onBack = back)
+            canDelete = me?.can("tickets.delete") == true, open = { stack.add(it) }, onBack = back)
         is Sub.NewTicket -> return NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
             stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
         })
@@ -106,6 +113,8 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
         Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)
         Sub.Server -> return ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
+        is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
+            onBack = back)
         null -> {}
     }
 

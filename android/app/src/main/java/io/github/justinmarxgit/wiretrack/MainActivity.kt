@@ -27,6 +27,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { (application as WireTrackApp).sharedPlace.value = it }
+            return
+        }
         val uri = intent?.data ?: return
         if (uri.scheme == "wiretrack" && uri.host == "auth") {
             (application as WireTrackApp).ssoReturns.tryEmit(uri)

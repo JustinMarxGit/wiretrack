@@ -388,9 +388,12 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
 
 
 @router.delete("/tickets/{ticket_id}")
-def delete_ticket(ticket_id: uuid.UUID, c: requires("tickets.delete"), request: Request, s: DB):
+def delete_ticket(ticket_id: uuid.UUID, c: requires("tickets.delete"), request: Request, s: DB, confirm: str = ""):
+    """Deleting needs the ticket number typed again (?confirm=20261129-1), so a slip can't do it."""
     from .media import remove_files
     t = _ticket(s, c, ticket_id)
+    if confirm.strip() != t.number:
+        raise bad_request(f"Type the ticket number ({t.number}) to delete it.", "confirm_number")
     media = s.scalars(select(Media).where(Media.ticket_id == t.id)).all()
     for m in media:
         tombstone(s, "media", m.id)

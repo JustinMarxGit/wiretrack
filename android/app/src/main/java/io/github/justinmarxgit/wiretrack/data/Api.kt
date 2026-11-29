@@ -190,6 +190,8 @@ class Api(private val session: Session) {
     suspend fun ticket(id: String) = get<Ticket>("/api/tickets/$id")
     suspend fun createTicket(body: JsonObject) = send<Ticket>("POST", "/api/tickets", body)
     suspend fun updateTicket(id: String, body: JsonObject) = send<Ticket>("PATCH", "/api/tickets/$id", body)
+    suspend fun deleteTicket(id: String, number: String) =
+        call("DELETE", "/api/tickets/$id?confirm=" + java.net.URLEncoder.encode(number, "UTF-8"))
     suspend fun addNote(ticketId: String, body: String) = send<Note>("POST", "/api/tickets/$ticketId/notes",
         buildJsonObject { put("body", body) })
     suspend fun deleteMedia(id: String) = call("DELETE", "/api/media/$id")
@@ -201,6 +203,7 @@ class Api(private val session: Session) {
 
     suspend fun serverUpdate(refresh: Boolean = false) = get<ServerUpdate>("/api/system/update" + if (refresh) "?refresh=true" else "")
     suspend fun startServerUpdate() = call("POST", "/api/system/update")
+    suspend fun storage() = get<StorageStatus>("/api/system/storage")
 
     fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
     fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")

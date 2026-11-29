@@ -186,7 +186,10 @@ def test_upload_size_limit(client, boss, monkeypatch):
 def test_deletes_leave_tombstones(client, boss):
     t = _ticket(client, boss)
     client.post(f"/api/tickets/{t['id']}/notes", headers=boss, json={"body": "n"})
-    assert client.delete(f"/api/tickets/{t['id']}", headers=boss).status_code == 200
+    assert client.delete(f"/api/tickets/{t['id']}", headers=boss).json()["error"] == "confirm_number"
+    assert client.delete(f"/api/tickets/{t['id']}", headers=boss, params={"confirm": "20990101-1"}).status_code == 400
+    assert client.delete(f"/api/tickets/{t['id']}", headers=boss, params={"confirm": t["number"]}).status_code == 200
+    assert client.get(f"/api/tickets/{t['id']}", headers=boss).status_code == 404
     from wiretrack import db
     from wiretrack.models import Tombstone
     with db.session() as s:
@@ -200,3 +203,10 @@ def test_viewer_cannot_change_tickets(client, boss):
     assert client.patch(f"/api/tickets/{t['id']}", headers=viewer, json={"title": "x"}).status_code == 403
     assert client.post(f"/api/tickets/{t['id']}/notes", headers=viewer, json={"body": "x"}).status_code == 403
     assert client.post("/api/tickets", headers=viewer, json={"title": "x"}).status_code == 403
+
+
+def test_only_people_who_may_delete_can(client, boss):
+    t = _ticket(client, boss)
+    tech = make_user(client, boss, "sam")  # Technician: no tickets.delete
+    r = client.delete(f"/api/tickets/{t['id']}", headers=tech, params={"confirm": t["number"]})
+    assert r.status_code == 403

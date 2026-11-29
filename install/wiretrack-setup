@@ -313,8 +313,11 @@ storage_menu() {
 apply_storage() {
     local kind=$1
     if [[ $kind == media ]]; then
+        local before
+        before="$(env_get WIRETRACK_MEDIA_DIR)"
         env_set WIRETRACK_MEDIA_DIR "$STORAGE_DIR"
         ok "Photos and videos: $(conf_get MEDIA_SOURCE)"
+        move_media "$before" "$STORAGE_DIR"
     else
         env_set WIRETRACK_BACKUP_DIR "${STORAGE_DIR:-/var/lib/wiretrack/backups}"
         if [[ $(conf_get BACKUP) == none ]]; then
@@ -324,6 +327,23 @@ apply_storage() {
             systemctl enable --now --quiet wiretrack-backup.timer
             ok "Backups: $(conf_get BACKUP_SOURCE), every night at 02:30"
         fi
+    fi
+}
+
+# Photos already uploaded move along with the setting (paths in the database are relative)
+move_media() { # move_media old new
+    local from=$1 to=$2 count
+    [[ -n $from && -d $from && $from != "$to" ]] || return 0
+    count="$(find "$from" -type f ! -name '*.part' ! -name '*.upload' | wc -l)"
+    ((count > 0)) || return 0
+    info "Moving $count photos and videos to the new place"
+    systemctl stop wiretrack.service 2>/dev/null || true  # nothing new arrives while they move
+    if cp -a --no-clobber "$from/." "$to/" 2>/tmp/wt-move.err &&
+        [[ $(find "$to" -type f ! -name '*.part' ! -name '*.upload' | wc -l) -ge $count ]]; then
+        find "$from" -mindepth 1 -delete
+        ok "Moved $count photos and videos"
+    else
+        warn "Copying to the new place failed ($(head -c 200 /tmp/wt-move.err)). They're still in $from; copy them by hand."
     fi
 }
 

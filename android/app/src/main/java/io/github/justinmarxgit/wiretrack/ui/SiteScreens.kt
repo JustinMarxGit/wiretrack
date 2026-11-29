@@ -145,6 +145,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> 
     var tickets by remember { mutableStateOf<List<Ticket>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
+    var looking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var savedNote by remember { mutableStateOf<String?>(null) }
 
@@ -186,13 +187,29 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> 
                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
             }, modifier = Modifier.weight(1f))
             if (lat != null || address.isNotBlank()) SecondButton("Directions", {
-                val geo = if (lat != null) "geo:$lat,$lng?q=$lat,$lng(${Uri.encode(name)})" else "geo:0,0?q=${Uri.encode(address)}"
-                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo))) }
+                try { openInMaps(context, address.ifBlank { name }, lat, lng, "Directions with") }
                 catch (e: Exception) { error = "No maps app is installed." }
             }, modifier = Modifier.weight(1f))
         }
         OutlinedTextField(notes, { notes = it }, label = { Text("Notes (gate code, where the DB board is…)") }, minLines = 2,
             modifier = Modifier.fillMaxWidth())
+
+        // Picking the place in Google Maps or Waze: they share it back to WireTrack
+        SecondButton("Find in Google Maps or Waze", {
+            try { openInMaps(context, address.ifBlank { name }.ifBlank { "" }, null, null, "Find the site with") }
+            catch (e: Exception) { error = "No maps app is installed." }
+        })
+        Muted("Find the place there, tap Share, then WireTrack. The address and location come back here.")
+        if (address.isNotBlank()) SecondButton(if (looking) "Looking up the address…" else "Look up this address", {
+            looking = true; error = null
+            scope.launch {
+                try {
+                    val hit = io.github.justinmarxgit.wiretrack.data.Places.lookup(address)
+                    if (hit == null) error = "That address wasn't found. Try adding the town, or use your maps app."
+                    else { lat = hit.lat; lng = hit.lng; savedNote = "Found it. Save the site to keep the location." }
+                } catch (e: Exception) { error = e.friendly() } finally { looking = false }
+            }
+        }, enabled = !looking)
 
         Text("Location", style = MaterialTheme.typography.titleSmall)
         Muted(if (lat != null) "%.5f, %.5f".format(lat, lng) + " · tickets filter to this site when you're within ${radius.toInt()} m"

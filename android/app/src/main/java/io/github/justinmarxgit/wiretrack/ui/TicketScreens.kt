@@ -344,7 +344,8 @@ private fun cameraUri(context: Context, ext: String): Uri {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
+fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit,
+                 onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ticket by remember { mutableStateOf<Ticket?>(null) }
@@ -354,6 +355,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, open: (Sub) ->
     var addingNote by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var pendingCamera by remember { mutableStateOf<Uri?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
 
@@ -382,6 +384,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, open: (Sub) ->
     }
 
     val t = ticket
+    if (deleting && t != null) DeleteTicketDialog(app, t, onDismiss = { deleting = false }, onDeleted = onBack)
     if (editing && t != null) {
         EditTicketDialog(app, t, onDismiss = { editing = false }) { editing = false; reload++ }
     }
@@ -487,8 +490,49 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, open: (Sub) ->
                 }
             }
         }
+        if (canDelete) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            TextButton(onClick = { deleting = true }) {
+                Text("Delete ticket", color = MaterialTheme.colorScheme.error)
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Deleting can't be undone, so the ticket number has to be typed again. */
+@Composable
+private fun DeleteTicketDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit, onDeleted: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val matches = typed.trim() == t.number
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete ${t.number}?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("\"${t.title}\" and all its notes, photos and videos are removed for everyone. This can't be undone.")
+                Text("Type the ticket number to confirm:", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(typed, { typed = it; error = null }, singleLine = true, placeholder = { Text(t.number) },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii, autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth())
+                ErrorBox(error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = matches && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { app.api.deleteTicket(t.id, typed.trim()); onDeleted() }
+                    catch (e: Exception) { error = e.friendly() } finally { busy = false }
+                }
+            }) { Text("Delete", color = if (matches) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
