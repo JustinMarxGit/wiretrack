@@ -37,3 +37,20 @@ jobs:
         run: |
           for f in ct/wiretrack.sh install/*.sh install/wiretrack-*; do bash -n "$f"; done
           shellcheck -S warning ct/wiretrack.sh install/*.sh install/wiretrack-*
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.1 build-tools;36.1.0"
+      - name: Build
+        run: ./gradlew assembleDebug --console=plain

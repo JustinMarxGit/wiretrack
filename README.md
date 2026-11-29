@@ -70,6 +70,17 @@ throttling sees phones' real addresses.
 Unattended installs: every question can be preset with an environment variable. See the top of
 [`ct/wiretrack.sh`](ct/wiretrack.sh) and [`install/wiretrack-setup`](install/wiretrack-setup).
 
+## Install the app
+
+The Android app is in early testing. Until it's on F-Droid:
+
+1. Install [Obtainium](https://github.com/ImranR98/Obtainium) (free, open source) on your phone.
+2. Add the app with the URL `https://github.com/JustinMarxGit/wiretrack` and turn on
+   **Include prereleases**. Obtainium installs WireTrack and keeps it up to date.
+3. Open WireTrack, enter your server's address and sign in.
+
+Or download `WireTrack-*.apk` from [Releases](https://github.com/JustinMarxGit/wiretrack/releases) and open it.
+
 ## Single sign-on
 
 Settings → Sign-in in the app (or the API) adds a provider. For each provider, the admin picks who

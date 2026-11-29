@@ -1,0 +1,175 @@
+package io.github.justinmarxgit.wiretrack.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.ConfirmationNumber
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import io.github.justinmarxgit.wiretrack.BuildConfig
+import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Me
+import io.github.justinmarxgit.wiretrack.data.friendly
+import kotlinx.coroutines.launch
+
+/** Screens opened on top of the tabs. */
+sealed interface Sub {
+    data object Password : Sub
+    data object TwoFactor : Sub
+    data object Devices : Sub
+    data object Users : Sub
+    data object NewUser : Sub
+    data class User(val id: String) : Sub
+}
+
+private enum class Tab(val label: String, val icon: ImageVector) {
+    Tickets("Tickets", Icons.Outlined.ConfirmationNumber),
+    Inventory("Inventory", Icons.Outlined.Inventory2),
+    Sites("Sites", Icons.Outlined.LocationOn),
+    Time("Time", Icons.Outlined.AccessTime),
+    More("More", Icons.Outlined.MoreHoriz),
+}
+
+@Composable
+fun HomeScreen(app: WireTrackApp) {
+    var tab by rememberSaveable { mutableStateOf(Tab.Tickets) }
+    val stack = remember { mutableStateListOf<Sub>() }
+    var me by remember { mutableStateOf<Me?>(null) }
+    var meError by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+
+    LaunchedEffect(refresh) {
+        try { me = app.api.me(); meError = null } catch (e: Exception) { meError = e.friendly() }
+    }
+    val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
+    BackHandler(enabled = stack.isNotEmpty()) { back() }
+
+    when (val top = stack.lastOrNull()) {
+        Sub.Password -> return ChangePasswordScreen(app, forced = false, onDone = back)
+        Sub.TwoFactor -> return TwoFactorScreen(app, forced = false, onDone = back)
+        Sub.Devices -> return DevicesScreen(app, onBack = back)
+        Sub.Users -> return UsersScreen(app, open = { stack.add(it) }, onBack = back)
+        Sub.NewUser -> return NewUserScreen(app, onBack = back)
+        is Sub.User -> return UserScreen(app, top.id, me, onBack = back)
+        null -> {}
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(selected = tab == t, onClick = { tab = t },
+                        icon = { Icon(t.icon, null) }, label = { Text(t.label) })
+                }
+            }
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            when (tab) {
+                Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
+                else -> ComingSoon(tab)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComingSoon(tab: Tab) {
+    val text = when (tab) {
+        Tab.Tickets -> "Tickets, notes, photos and videos arrive in the next build."
+        Tab.Inventory -> "The inventory, with installed-where tracking and checklists, is on its way."
+        Tab.Sites -> "Job sites, and filtering by where you're standing, are on their way."
+        Tab.Time -> "Time on site and time entries are on their way."
+        Tab.More -> ""
+    }
+    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(tab.icon, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(tab.label, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
+        Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> Unit) {
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+        ErrorBox(error)
+        if (me != null) {
+            ListItem(
+                headlineContent = { Text(me.name, style = MaterialTheme.typography.titleLarge) },
+                supportingContent = { Text(me.role.name + if (me.isGlobalAdmin) " · global admin" else "") },
+                leadingContent = { Icon(Icons.Outlined.Person, null, Modifier.size(32.dp)) },
+            )
+            HorizontalDivider()
+            MenuRow("Two-step sign-in", if (me.totpEnabled) "On · ${me.recoveryCodesLeft} recovery codes left" else "Off",
+                Icons.Outlined.Key) { if (!me.totpEnabled) open(Sub.TwoFactor) }
+            if (me.hasPassword) MenuRow("Change password", null, Icons.Outlined.Password) { open(Sub.Password) }
+            MenuRow("Signed-in devices", "Phones and browsers using your account", Icons.Outlined.Devices) { open(Sub.Devices) }
+            if (me.can("users.manage")) {
+                HorizontalDivider()
+                MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
+            }
+        }
+        HorizontalDivider()
+        MenuRow("Server", app.session.serverUrl ?: "", Icons.Outlined.Dns) {}
+        MenuRow("Sign out", null, Icons.AutoMirrored.Outlined.Logout) {
+            scope.launch {
+                app.api.logout()
+                app.session.signOut()
+            }
+        }
+        Text("WireTrack ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+    }
+}
+
+@Composable
+fun MenuRow(title: String, subtitle: String?, icon: ImageVector, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        leadingContent = { Icon(icon, null) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
