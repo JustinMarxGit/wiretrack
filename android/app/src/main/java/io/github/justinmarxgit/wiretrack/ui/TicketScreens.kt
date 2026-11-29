@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -619,16 +620,23 @@ fun MediaScreen(app: WireTrackApp, id: String, kind: String, number: String, onB
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var full by remember { mutableStateOf(false) }
+    if (full) {
+        androidx.activity.compose.BackHandler { full = false }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            VideoPlayer(app, id, Modifier.fillMaxSize(), fullscreen = true, onFullscreen = { full = it })
+        }
+        return
+    }
     Page("$number · ${if (kind == "video") "Video" else "Photo"}", onBack = onBack) {
         ErrorBox(error)
         if (kind == "photo") {
             AsyncImage(app.api.fileUrl(id), contentDescription = "Photo", contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth())
         } else {
-            AsyncImage(app.api.thumbUrl(id), contentDescription = "Video", contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth())
-            // Video players can't send the sign-in token, so the video is fetched first, then handed over
-            BigButton("Play video", {
+            VideoPlayer(app, id, Modifier.fillMaxWidth().aspectRatio(16f / 9f), onFullscreen = { full = it })
+            // Still possible to open it in another app, e.g. to share it
+            SecondButton(if (busy) "Getting the video…" else "Open in another app", {
                 busy = true; error = null
                 scope.launch {
                     try {
@@ -652,7 +660,7 @@ fun MediaScreen(app: WireTrackApp, id: String, kind: String, number: String, onB
                         busy = false
                     }
                 }
-            }, busy = busy)
+            }, enabled = !busy)
         }
     }
 }

@@ -24,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // versionCode = major * 10000000 + minor * 100000 + patch * 1000 + build (test builds 1-98, the release 99)
-        versionCode = 202099
-        versionName = "0.2.2"
+        versionCode = 203099
+        versionName = "0.2.3"
         // The app checks GitHub for new versions; F-Droid builds turn this off (-Pwiretrack.selfUpdate=false)
         buildConfigField("boolean", "SELF_UPDATE",
             (project.findProperty("wiretrack.selfUpdate")?.toString() ?: "true"))
@@ -95,6 +95,10 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)
     implementation(libs.exifinterface)
+    implementation(libs.osmdroid)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.okhttp)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

@@ -28,11 +28,14 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Directions
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -69,17 +72,32 @@ import kotlin.coroutines.resume
 @Composable
 fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
+    var showMap by rememberSaveable { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(0) }
     var sites by remember { mutableStateOf<List<Site>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(query) {
+    LaunchedEffect(query, reload) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
         try { sites = app.api.sites(query); error = null } catch (e: Exception) { error = e.friendly() }
     }
     Scaffold(floatingActionButton = {
-        if (canEdit) ExtendedFloatingActionButton(onClick = { open(Sub.Site(null)) },
+        // On the map, a long-press adds a site where it's needed instead
+        if (canEdit && !showMap) ExtendedFloatingActionButton(onClick = { open(Sub.Site(null)) },
             icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New site") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !showMap, onClick = { showMap = false }, label = { Text("List") },
+                    leadingIcon = { Icon(Icons.Outlined.List, null) })
+                FilterChip(selected = showMap, onClick = { showMap = true }, label = { Text("Map") },
+                    leadingIcon = { Icon(Icons.Outlined.Map, null) })
+            }
+            if (showMap) {
+                val list = sites
+                if (list == null) Loading() else SitesMap(app, list, canEdit, open) { reload++ }
+                return@Column
+            }
             OutlinedTextField(query, { query = it }, placeholder = { Text("Search sites or customers") }, singleLine = true,
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },

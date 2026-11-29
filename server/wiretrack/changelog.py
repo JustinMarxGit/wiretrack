@@ -5,6 +5,17 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.2.3",
+        "title": "Map of your sites, videos play in the app",
+        "items": [
+            "Sites has a Map view: every job site as a pin. Tap one for its details, directions or a new ticket; "
+            "long-press anywhere to add a site there.",
+            "Plan a route: tap sites in the order you'll visit them and navigate through all of them in Google Maps.",
+            "Videos play inside WireTrack, start straight away and can go fullscreen.",
+            "Turning the phone sideways no longer sends you back to the start.",
+        ],
+    },
+    {
         "version": "0.2.2",
         "title": "Sites from Google Maps or Waze, deleting tickets",
         "items": [
