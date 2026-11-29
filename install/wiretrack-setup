@@ -1,0 +1,510 @@
+#!/usr/bin/env bash
+# WireTrack setup: database, where photos/videos go, backups, the admin account and the
+# server's public address. Run it any time to change something:
+#
+#   wiretrack-setup              menu
+#   wiretrack-setup --auto       unattended, from WT_* variables (or WT_ENV_FILE, which is read and deleted)
+#
+# Unattended variables (all optional except the admin password on a first install):
+#   WT_DB=local|external          WT_DB_URL=postgresql+psycopg://user:pass@host:5432/db
+#   WT_MEDIA=local|smb|nfs|path   WT_BACKUP=local|smb|nfs|path|s3|none
+#     for each of MEDIA and BACKUP:  WT_<X>_SMB=//server/share/folder  WT_<X>_SMB_USER  WT_<X>_SMB_PASS
+#                                    WT_<X>_SMB_DOMAIN  WT_<X>_NFS=server:/export/folder  WT_<X>_PATH=/some/dir
+#     backup to S3: WT_BACKUP_S3_ENDPOINT WT_BACKUP_S3_BUCKET WT_BACKUP_S3_KEY WT_BACKUP_S3_SECRET [WT_BACKUP_S3_REGION]
+#   WT_BACKUP_KEEP_DAYS=14  WT_BACKUP_KEEP_WEEKS=8  WT_BACKUP_KEY=yes|no
+#   WT_ADMIN_USER=admin  WT_ADMIN_PASSWORD  WT_ADMIN_EMAIL
+#   WT_BASE_URL=https://wiretrack.example.com  WT_TRUSTED_PROXIES=192.168.1.5
+set -euo pipefail
+
+ENV_FILE=/etc/wiretrack/wiretrack.env
+CONF=/etc/wiretrack/setup.conf
+CREDS=/etc/wiretrack/creds
+MNT=/mnt/wiretrack
+TITLE="WireTrack setup"
+
+GN=$'\e[32m' YW=$'\e[33m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m'
+ok() { echo -e " ${GN}✓${CL} $*"; }
+info() { echo -e " ${BL}…${CL} $*"; }
+warn() { echo -e " ${YW}!${CL} $*"; }
+die() { echo -e " ${RD}✗${CL} $*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "Run wiretrack-setup as root."
+[[ -f $ENV_FILE ]] || die "$ENV_FILE is missing. Was WireTrack installed with install.sh?"
+touch "$CONF"
+chmod 0644 "$CONF"
+
+# Settings files ---------------------------------------------------------------------------
+
+# env_set KEY VALUE: updates or adds KEY=VALUE in a KEY=VALUE file
+kv_set() {
+    local file=$1 key=$2 value=$3 tmp
+    tmp="$(mktemp)"
+    grep -v "^${key}=" "$file" >"$tmp" || true
+    printf '%s=%s\n' "$key" "$value" >>"$tmp"
+    cat "$tmp" >"$file"
+    rm -f "$tmp"
+}
+kv_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true; }
+env_set() { kv_set "$ENV_FILE" "$1" "$2"; chown root:wiretrack "$ENV_FILE"; chmod 0640 "$ENV_FILE"; }
+env_get() { kv_get "$ENV_FILE" "$1"; }
+conf_set() { kv_set "$CONF" "$1" "$2"; }
+conf_get() { kv_get "$CONF" "$1"; }
+
+# whiptail helpers ---------------------------------------------------------------------------------
+
+ask() { # ask "Title" "Prompt" default → prints the answer; non-zero on Cancel
+    whiptail --title "$1" --inputbox "$2" 12 74 "${3:-}" 3>&1 1>&2 2>&3
+}
+ask_secret() { whiptail --title "$1" --passwordbox "$2" 11 74 3>&1 1>&2 2>&3; }
+pick() { # pick "Title" "Prompt" default tag desc ...
+    local title=$1 prompt=$2 def=$3
+    shift 3
+    whiptail --title "$title" --default-item "$def" --menu "$prompt" 20 76 9 "$@" 3>&1 1>&2 2>&3
+}
+yesno() { whiptail --title "$1" --yesno "$2" 12 74; }
+msg() { whiptail --title "$1" --msgbox "$2" 14 74; }
+
+# Database -------------------------------------------------------------------------------------------
+
+db_local() {
+    info "Setting up the local PostgreSQL database"
+    systemctl enable --now --quiet postgresql
+    # The service user signs in over the local socket as itself (peer authentication), no password
+    if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='wiretrack'" | grep -q 1; then
+        sudo -u postgres psql -q -c "CREATE ROLE wiretrack LOGIN"
+    fi
+    if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='wiretrack'" | grep -q 1; then
+        sudo -u postgres psql -q -c "CREATE DATABASE wiretrack OWNER wiretrack ENCODING 'UTF8' TEMPLATE template0"
+    fi
+    env_set WIRETRACK_DATABASE_URL "postgresql+psycopg:///wiretrack?host=/var/run/postgresql"
+    conf_set DB local
+    ok "Database: local PostgreSQL (data in $(sudo -u postgres psql -tAc 'SHOW data_directory'))"
+}
+
+db_external() {
+    local url=$1
+    [[ $url == postgresql* ]] || die "The database URL must start with postgresql+psycopg://"
+    url="${url/postgresql:\/\//postgresql+psycopg://}"
+    info "Checking the external database"
+    WIRETRACK_DATABASE_URL="$url" /opt/wiretrack/.venv/bin/python -c '
+import os, sqlalchemy
+sqlalchemy.create_engine(os.environ["WIRETRACK_DATABASE_URL"]).connect().close()' ||
+        die "Can't connect to that database. Check the address, user, password and that it allows this machine."
+    env_set WIRETRACK_DATABASE_URL "$url"
+    conf_set DB external
+    ok "Database: external server"
+}
+
+migrate() {
+    info "Creating or upgrading the database tables"
+    wiretrack migrate >/dev/null
+    ok "Database tables are up to date"
+}
+
+# Storage (photos/videos and backups) ----------------------------------------------------------------
+
+# Splits //server/share/sub/folder (also \\server\share or smb://server/share) into the global
+# variables SMB_HOST, SMB_SHARE, SMB_SUB
+parse_smb() {
+    local s=$1
+    s="${s//\\//}"
+    s="${s#smb:}"
+    s="${s#//}"
+    SMB_HOST="${s%%/*}"
+    s="${s#*/}"
+    SMB_SHARE="${s%%/*}"
+    if [[ $s == */* ]]; then SMB_SUB="${s#*/}"; else SMB_SUB=""; fi
+    SMB_SUB="${SMB_SUB%/}"
+    [[ -n $SMB_HOST && -n $SMB_SHARE && $SMB_SHARE != "$SMB_HOST" ]] ||
+        die "\"$1\" isn't a share like //192.168.1.10/share/folder"
+}
+
+# fstab can't hold spaces; they are written as \040
+fstab_escape() { printf '%s' "${1// /\\040}"; }
+
+remove_mount() { # remove_mount kind
+    local kind=$1 point="$MNT/$1"
+    if grep -q " $(fstab_escape "$point") " /etc/fstab 2>/dev/null; then
+        systemctl stop "$(systemd-escape -p --suffix=automount "$point")" 2>/dev/null || true
+        umount -l "$point" 2>/dev/null || true
+        sed -i "\# $(fstab_escape "$point") #d" /etc/fstab
+        systemctl daemon-reload
+    fi
+    rm -f "$CREDS/$kind.cred"
+}
+
+# Mounts on first use and again after the NAS comes back (systemd automount), never blocks boot
+mount_opts="nofail,_netdev,x-systemd.automount,x-systemd.mount-timeout=30,x-systemd.idle-timeout=0"
+
+write_check() { # write_check dir → can the service user write there?
+    local dir=$1 probe
+    probe="$dir/.wiretrack-write-test-$$"
+    sudo -u wiretrack sh -c "echo ok >'$probe' && rm -f '$probe'" 2>/dev/null
+}
+
+storage_smb() { # storage_smb kind //server/share/folder user pass [domain]
+    local kind=$1 point="$MNT/$1" user=$3 pass=$4 domain=${5:-}
+    parse_smb "$2"
+    remove_mount "$kind"
+    install -d -m 0750 "$point"
+    umask 077
+    {
+        printf 'username=%s\npassword=%s\n' "$user" "$pass"
+        [[ -n $domain ]] && printf 'domain=%s\n' "$domain"
+    } >"$CREDS/$kind.cred"
+    umask 022
+    local uid gid
+    uid="$(id -u wiretrack)" gid="$(id -g wiretrack)"
+    echo "$(fstab_escape "//$SMB_HOST/$SMB_SHARE") $(fstab_escape "$point") cifs credentials=$CREDS/$kind.cred,uid=$uid,gid=$gid,file_mode=0660,dir_mode=0770,iocharset=utf8,$mount_opts 0 0" >>/etc/fstab
+    systemctl daemon-reload
+    info "Connecting to //$SMB_HOST/$SMB_SHARE"
+    if ! mount "$point" 2>/tmp/wt-mount.err && ! mountpoint -q "$point"; then
+        local why
+        why="$(cat /tmp/wt-mount.err)"
+        remove_mount "$kind"
+        if [[ $why == *"Operation not permitted"* || $why == *"mount error(1)"* ]]; then
+            die "This container isn't allowed to mount network shares (it's unprivileged). Either recreate it as a privileged container, or mount the share on the Proxmox host, pass it in as a mount point and choose \"A folder that's already mounted\"."
+        fi
+        die "Couldn't mount //$SMB_HOST/$SMB_SHARE: ${why:-unknown error}. Check the address, share name, username and password."
+    fi
+    STORAGE_DIR="$point${SMB_SUB:+/$SMB_SUB}"
+    sudo -u wiretrack mkdir -p "$STORAGE_DIR" 2>/dev/null || mkdir -p "$STORAGE_DIR"
+    write_check "$STORAGE_DIR" || die "Mounted, but WireTrack can't write to $STORAGE_DIR. Check the share's permissions for $user."
+    conf_set "${kind^^}" smb
+    conf_set "${kind^^}_SOURCE" "//$SMB_HOST/$SMB_SHARE${SMB_SUB:+/$SMB_SUB}"
+}
+
+storage_nfs() { # storage_nfs kind server:/export/folder
+    local kind=$1 point="$MNT/$1" src=$2
+    [[ $src == *:/* ]] || die "\"$src\" isn't an NFS export like 192.168.1.10:/export/wiretrack"
+    remove_mount "$kind"
+    install -d -m 0750 "$point"
+    echo "$(fstab_escape "$src") $(fstab_escape "$point") nfs $mount_opts 0 0" >>/etc/fstab
+    systemctl daemon-reload
+    info "Connecting to $src"
+    mount "$point" 2>/tmp/wt-mount.err || mountpoint -q "$point" || {
+        local why
+        why="$(cat /tmp/wt-mount.err)"
+        remove_mount "$kind"
+        die "Couldn't mount $src: ${why:-unknown error}"
+    }
+    STORAGE_DIR="$point"
+    write_check "$STORAGE_DIR" || chown wiretrack:wiretrack "$STORAGE_DIR" 2>/dev/null || true
+    write_check "$STORAGE_DIR" || die "Mounted, but WireTrack can't write there. Allow this machine to write the export (and check root_squash/all_squash)."
+    conf_set "${kind^^}" nfs
+    conf_set "${kind^^}_SOURCE" "$src"
+}
+
+storage_path() { # storage_path kind /dir
+    local kind=$1 dir=$2
+    [[ $dir == /* ]] || die "Use a full path, starting with /"
+    remove_mount "$kind"
+    mkdir -p "$dir"
+    write_check "$dir" || chown wiretrack:wiretrack "$dir"
+    write_check "$dir" || die "WireTrack can't write to $dir."
+    STORAGE_DIR="$dir"
+    conf_set "${kind^^}" path
+    conf_set "${kind^^}_SOURCE" "$dir"
+}
+
+storage_local() { # storage_local kind
+    local kind=$1
+    remove_mount "$kind"
+    STORAGE_DIR="/var/lib/wiretrack/${kind/backup/backups}"
+    install -d -m 0750 -o wiretrack -g wiretrack "$STORAGE_DIR"
+    conf_set "${kind^^}" local
+    conf_set "${kind^^}_SOURCE" "$STORAGE_DIR"
+}
+
+backup_s3() { # backup_s3 endpoint bucket key secret [region]
+    local endpoint=$1 bucket=$2 key=$3 secret=$4 region=${5:-auto}
+    remove_mount backup
+    umask 077
+    cat >"$CREDS/rclone.conf" <<EOF
+[wiretrack]
+type = s3
+provider = Other
+endpoint = $endpoint
+access_key_id = $key
+secret_access_key = $secret
+region = $region
+EOF
+    umask 022
+    info "Checking the S3 bucket"
+    rclone --config "$CREDS/rclone.conf" mkdir "wiretrack:$bucket/wiretrack" &>/tmp/wt-s3.err &&
+        rclone --config "$CREDS/rclone.conf" lsd "wiretrack:$bucket" &>>/tmp/wt-s3.err ||
+        die "Couldn't use that bucket: $(tail -n3 /tmp/wt-s3.err)"
+    STORAGE_DIR="/var/lib/wiretrack/backups"  # staging; wiretrack-backup copies it up
+    conf_set BACKUP s3
+    conf_set BACKUP_SOURCE "s3:$bucket/wiretrack ($endpoint)"
+    conf_set BACKUP_S3_BUCKET "$bucket"
+}
+
+# Interactive storage picker; kind is media or backup
+storage_menu() {
+    local kind=$1 label choice
+    label="$([[ $kind == media ]] && echo "photos and videos" || echo "backups")"
+    local items=(smb "Samba / Windows share (NAS)" nfs "NFS export" path "A folder that's already mounted"
+        local "This machine's disk")
+    [[ $kind == backup ]] && items+=(s3 "S3-compatible bucket (MinIO, Backblaze B2, Wasabi…)" none "No backups (not recommended)")
+    choice="$(pick "Where do $label go?" "Where should WireTrack keep $label?" "$(conf_get "${kind^^}" || echo smb)" "${items[@]}")" || return 1
+    case $choice in
+        smb)
+            local src user pass domain
+            src="$(ask "Samba share" "Share and folder, e.g. //192.168.1.10/Data/wiretrack/$kind" "$(conf_get "${kind^^}_SOURCE")")" || return 1
+            user="$(ask "Samba share" "Username:")" || return 1
+            pass="$(ask_secret "Samba share" "Password for $user:")" || return 1
+            domain="$(ask "Samba share" "Domain or workgroup (blank if none):")" || return 1
+            storage_smb "$kind" "$src" "$user" "$pass" "$domain" ;;
+        nfs)
+            local src
+            src="$(ask "NFS export" "Export and folder, e.g. 192.168.1.10:/export/wiretrack/$kind")" || return 1
+            storage_nfs "$kind" "$src" ;;
+        path)
+            local dir
+            dir="$(ask "Folder" "Full path of the folder (for example a Proxmox mount point like /mnt/nas/$kind):")" || return 1
+            storage_path "$kind" "$dir" ;;
+        local) storage_local "$kind" ;;
+        s3)
+            local endpoint bucket key secret
+            endpoint="$(ask "S3 bucket" "Endpoint URL, e.g. https://s3.eu-central-003.backblazeb2.com")" || return 1
+            bucket="$(ask "S3 bucket" "Bucket name:")" || return 1
+            key="$(ask "S3 bucket" "Access key ID:")" || return 1
+            secret="$(ask_secret "S3 bucket" "Secret access key:")" || return 1
+            backup_s3 "$endpoint" "$bucket" "$key" "$secret" ;;
+        none) remove_mount backup; conf_set BACKUP none; conf_set BACKUP_SOURCE ""; STORAGE_DIR="" ;;
+    esac
+    apply_storage "$kind"
+}
+
+apply_storage() {
+    local kind=$1
+    if [[ $kind == media ]]; then
+        env_set WIRETRACK_MEDIA_DIR "$STORAGE_DIR"
+        ok "Photos and videos: $(conf_get MEDIA_SOURCE)"
+    else
+        env_set WIRETRACK_BACKUP_DIR "${STORAGE_DIR:-/var/lib/wiretrack/backups}"
+        if [[ $(conf_get BACKUP) == none ]]; then
+            systemctl disable --now --quiet wiretrack-backup.timer 2>/dev/null || true
+            warn "Backups are off"
+        else
+            systemctl enable --now --quiet wiretrack-backup.timer
+            ok "Backups: $(conf_get BACKUP_SOURCE), every night at 02:30"
+        fi
+    fi
+}
+
+# From WT_<KIND>* variables
+storage_auto() {
+    local kind=$1 K=${1^^} choice
+    local var="WT_$K"
+    choice="${!var:-}"
+    [[ -n $choice ]] || return 0
+    local smb="WT_${K}_SMB" user="WT_${K}_SMB_USER" pass="WT_${K}_SMB_PASS" dom="WT_${K}_SMB_DOMAIN"
+    local nfs="WT_${K}_NFS" path="WT_${K}_PATH"
+    case $choice in
+        smb) storage_smb "$kind" "${!smb:?$smb is needed}" "${!user:?$user is needed}" "${!pass:?$pass is needed}" "${!dom:-}" ;;
+        nfs) storage_nfs "$kind" "${!nfs:?$nfs is needed}" ;;
+        path) storage_path "$kind" "${!path:?$path is needed}" ;;
+        local) storage_local "$kind" ;;
+        s3) [[ $kind == backup ]] || die "S3 is only available for backups so far."
+            backup_s3 "${WT_BACKUP_S3_ENDPOINT:?}" "${WT_BACKUP_S3_BUCKET:?}" "${WT_BACKUP_S3_KEY:?}" \
+                "${WT_BACKUP_S3_SECRET:?}" "${WT_BACKUP_S3_REGION:-auto}" ;;
+        none) [[ $kind == backup ]] || die "Photos and videos need somewhere to go."
+            remove_mount backup; conf_set BACKUP none; conf_set BACKUP_SOURCE ""; STORAGE_DIR="" ;;
+        *) die "$var must be local, smb, nfs, path${kind/media/}${kind/backup/, s3 or none}" ;;
+    esac
+    apply_storage "$kind"
+}
+
+backup_rules() { # backup_rules days weeks include_key
+    [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] || die "Keep-days and keep-weeks must be numbers."
+    conf_set BACKUP_KEEP_DAYS "$1"
+    conf_set BACKUP_KEEP_WEEKS "$2"
+    conf_set BACKUP_KEY "$3"
+}
+
+backup_menu() {
+    storage_menu backup || return 1
+    [[ $(conf_get BACKUP) == none ]] && return 0
+    local days weeks key=no
+    days="$(ask "Backups" "Keep a backup of every day for how many days?" "$(conf_get BACKUP_KEEP_DAYS || true)")" || return 1
+    weeks="$(ask "Backups" "And one per week for how many weeks?" "$(conf_get BACKUP_KEEP_WEEKS || true)")" || return 1
+    if yesno "Backups" "Also back up the encryption key (/etc/wiretrack/secret.key)?\n\nYes: a restore brings everything back, including two-step sign-in and SSO secrets.\nNo: safer if the backup location is shared, but after a restore everyone sets up two-step sign-in again and SSO client secrets are entered again."; then
+        key=yes
+    fi
+    backup_rules "${days:-14}" "${weeks:-8}" "$key"
+    if yesno "Backups" "Run a backup now to check it works?"; then
+        wiretrack-backup run
+    fi
+}
+
+# Admin account and address -------------------------------------------------------------------------
+
+has_admin() { wiretrack status 2>/dev/null | grep -q '^Global admin: [^n]'; }
+
+admin_create() { # admin_create user password [email]
+    local args=(create-admin "$1")
+    [[ -n ${3:-} ]] && args+=(--email "$3")
+    printf '%s\n' "$2" | wiretrack "${args[@]}" || die "Couldn't create the admin account."
+    ok "Global admin $1 created. Sign in with it in the app; you'll be asked to set up two-step sign-in."
+}
+
+admin_menu() {
+    if has_admin; then
+        local what
+        what="$(pick "Admin account" "$(wiretrack status | grep 'Global admin')" reset \
+            reset "Set a new password (signs the admin out everywhere)" \
+            reset2fa "New password and remove two-step sign-in (lost phone)" \
+            pwon "Turn password sign-in back on for everyone (SSO broke)")" || return 1
+        case $what in
+            reset | reset2fa)
+                local p
+                p="$(ask_secret "Admin account" "New password (at least 10 characters):")" || return 1
+                local args=(reset-admin)
+                [[ $what == reset2fa ]] && args+=(--clear-2fa)
+                printf '%s\n' "$p" | wiretrack "${args[@]}" ;;
+            pwon) wiretrack password-login on ;;
+        esac
+        return 0
+    fi
+    local user pass pass2 email
+    user="$(ask "Admin account" "Username for the global admin (it can do everything and can't be removed):" admin)" || return 1
+    email="$(ask "Admin account" "Email (optional):")" || return 1
+    while :; do
+        pass="$(ask_secret "Admin account" "Password (at least 10 characters):")" || return 1
+        pass2="$(ask_secret "Admin account" "Repeat the password:")" || return 1
+        [[ $pass == "$pass2" ]] && break
+        msg "Admin account" "The passwords don't match."
+    done
+    admin_create "$user" "$pass" "$email"
+}
+
+address() { # address base_url trusted_proxies
+    local url=${1%/}
+    [[ $url =~ ^https?://[^/]+$ ]] || die "The address must look like https://wiretrack.example.com (no path)."
+    env_set WIRETRACK_BASE_URL "$url"
+    env_set WIRETRACK_TRUSTED_PROXIES "${2:-127.0.0.1}"
+    ok "Public address: $url (proxies trusted: ${2:-127.0.0.1})"
+    [[ $url == https://* ]] || warn "Phones should reach WireTrack over https:// through your reverse proxy."
+}
+
+address_menu() {
+    local url proxies
+    url="$(ask "Public address" "The address phones use to reach WireTrack, through your reverse proxy.\nExample: https://wiretrack.example.com\n(This is also the base for the single sign-on redirect.)" "$(env_get WIRETRACK_BASE_URL)")" || return 1
+    proxies="$(ask "Reverse proxy" "IP address of your reverse proxy (comma-separated if several).\nOnly it may tell WireTrack the phone's real address." "$(env_get WIRETRACK_TRUSTED_PROXIES)")" || return 1
+    address "$url" "$proxies"
+}
+
+restart() {
+    info "Restarting WireTrack"
+    systemctl restart wiretrack.service
+    local port
+    port="$(env_get WIRETRACK_PORT)"
+    for _ in $(seq 1 30); do
+        curl -fs "http://127.0.0.1:$port/api/status" >/dev/null && { ok "WireTrack is running on port $port"; return 0; }
+        sleep 1
+    done
+    die "WireTrack didn't start. See: journalctl -u wiretrack -n 50"
+}
+
+backup_keep_note() {
+    local d
+    d="$(conf_get BACKUP_KEEP_DAYS)"
+    [[ -z $d || $(conf_get BACKUP) == none ]] || echo " (daily for $d days, weekly for $(conf_get BACKUP_KEEP_WEEKS) weeks)"
+}
+
+summary() {
+    cat <<EOF
+Version:         $(cat /opt/wiretrack/VERSION)
+Database:        $(conf_get DB || echo "not set up")
+Photos/videos:   $(conf_get MEDIA_SOURCE || echo "not set up")
+Backups:         $(conf_get BACKUP_SOURCE || echo "not set up")$(backup_keep_note)
+Public address:  $(env_get WIRETRACK_BASE_URL)
+$(wiretrack status 2>/dev/null | grep -E 'Global admin|Password sign-in' || true)
+EOF
+}
+
+# Main ----------------------------------------------------------------------------------------------
+
+auto() {
+    if [[ -n ${WT_ENV_FILE:-} ]]; then
+        set -a
+        # shellcheck disable=SC1090
+        . "$WT_ENV_FILE"
+        set +a
+        shred -u "$WT_ENV_FILE" 2>/dev/null || rm -f "$WT_ENV_FILE"
+    fi
+    case "${WT_DB:-$(conf_get DB || true)}" in
+        external) db_external "${WT_DB_URL:?WT_DB_URL is needed for an external database}" ;;
+        *) db_local ;;
+    esac
+    migrate
+    [[ -n $(conf_get MEDIA) || -n ${WT_MEDIA:-} ]] || WT_MEDIA=local
+    storage_auto media
+    [[ -n $(conf_get BACKUP) || -n ${WT_BACKUP:-} ]] || WT_BACKUP=local
+    storage_auto backup
+    backup_rules "${WT_BACKUP_KEEP_DAYS:-$(conf_get BACKUP_KEEP_DAYS || echo 14)}" \
+        "${WT_BACKUP_KEEP_WEEKS:-$(conf_get BACKUP_KEEP_WEEKS || echo 8)}" "${WT_BACKUP_KEY:-$(conf_get BACKUP_KEY || echo yes)}"
+    [[ -z ${WT_BASE_URL:-} ]] || address "$WT_BASE_URL" "${WT_TRUSTED_PROXIES:-127.0.0.1}"
+    if ! has_admin; then
+        [[ -n ${WT_ADMIN_PASSWORD:-} ]] || die "WT_ADMIN_PASSWORD is needed to create the admin account."
+        admin_create "${WT_ADMIN_USER:-admin}" "$WT_ADMIN_PASSWORD" "${WT_ADMIN_EMAIL:-}"
+    fi
+    restart
+    echo
+    summary | sed 's/^/   /'
+}
+
+first_run() {
+    msg "$TITLE" "Welcome! A few questions to get WireTrack going:\n\n 1. Where photos and videos are kept (your NAS works well)\n 2. Where nightly backups go\n 3. The address phones use (through your reverse proxy)\n 4. The global admin account\n\nThe database runs on this machine's own disk: a database on a network share gets corrupted."
+    db_local
+    migrate
+    storage_menu media || storage_local media
+    backup_menu || { storage_local backup; apply_storage backup; backup_rules 14 8 yes; }
+    address_menu || true
+    admin_menu || die "An admin account is needed. Run wiretrack-setup again."
+    restart
+    msg "$TITLE" "WireTrack is ready.\n\n$(summary)\n\nNext: install the app on your phone, enter $(env_get WIRETRACK_BASE_URL) and sign in."
+}
+
+menu() {
+    while :; do
+        local choice
+        choice="$(pick "$TITLE" "$(summary)" status \
+            media "Where photos and videos go" \
+            backup "Backups (where, how long, run now)" \
+            restore "Restore a backup" \
+            address "Public address and reverse proxy" \
+            admin "Admin account (reset password or 2FA)" \
+            database "Database (local or external server)" \
+            status "Done")" || break
+        case $choice in
+            media) storage_menu media && restart || true ;;
+            backup) backup_menu && restart || true ;;
+            restore) wiretrack-backup restore || true; read -r -p "Press Enter to continue " _ ;;
+            address) address_menu && restart || true ;;
+            admin) admin_menu || true ;;
+            database)
+                local db
+                db="$(pick "Database" "WireTrack's database:" "$(conf_get DB || echo local)" local "PostgreSQL on this machine (recommended)" \
+                    external "An existing PostgreSQL server")" || continue
+                if [[ $db == external ]]; then
+                    local url
+                    url="$(ask "External database" "postgresql+psycopg://user:password@host:5432/database")" || continue
+                    db_external "$url"
+                else
+                    db_local
+                fi
+                migrate && restart || true ;;
+            status) break ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    --auto) auto ;;
+    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+    "") if [[ -z $(conf_get DB) ]] || ! has_admin; then first_run; else menu; fi ;;
+    *) die "Unknown option $1 (try --help)" ;;
+esac

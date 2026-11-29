@@ -1,0 +1,30 @@
+[Unit]
+Description=WireTrack server
+After=network-online.target postgresql.service remote-fs.target
+Wants=network-online.target postgresql.service
+
+[Service]
+User=wiretrack
+Group=wiretrack
+EnvironmentFile=/etc/wiretrack/wiretrack.env
+WorkingDirectory=/opt/wiretrack/server
+ExecStartPre=/opt/wiretrack/.venv/bin/python -m wiretrack.cli migrate
+ExecStart=/bin/sh -c 'exec /opt/wiretrack/.venv/bin/uvicorn wiretrack.main:app --host 0.0.0.0 --port "$WIRETRACK_PORT" --workers "$WIRETRACK_WORKERS" --proxy-headers --forwarded-allow-ips "$WIRETRACK_TRUSTED_PROXIES" --no-server-header --log-level warning'
+Restart=on-failure
+RestartSec=3
+
+# Hardening: the service can only write its data folder and the storage mounts
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/wiretrack /mnt/wiretrack
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# WireTrack backups: the database, plus photos/videos when they live on this machine's disk.
+#
+#   wiretrack-backup run [--quiet] [--tag NAME]   make a backup now (the nightly timer runs this)
+#   wiretrack-backup list                         show the backups there are
+#   wiretrack-backup restore [FILE]               put a backup back (asks which one, then confirms)
+#
+# Backups go to the place chosen in wiretrack-setup (NAS share, NFS, a folder, or S3).
+# Kept: one per day for BACKUP_KEEP_DAYS days, one per week (Sunday) for BACKUP_KEEP_WEEKS weeks.
+set -euo pipefail
+
+ENV_FILE=/etc/wiretrack/wiretrack.env
+CONF=/etc/wiretrack/setup.conf
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+conf_get() { grep -m1 "^$1=" "$CONF" 2>/dev/null | cut -d= -f2- || true; }
+
+KIND="$(conf_get BACKUP)"
+DIR="${WIRETRACK_BACKUP_DIR:-/var/lib/wiretrack/backups}"
+KEEP_DAYS="$(conf_get BACKUP_KEEP_DAYS)"; KEEP_DAYS="${KEEP_DAYS:-14}"
+KEEP_WEEKS="$(conf_get BACKUP_KEEP_WEEKS)"; KEEP_WEEKS="${KEEP_WEEKS:-8}"
+RCLONE=(rclone --config /etc/wiretrack/creds/rclone.conf)
+REMOTE="wiretrack:$(conf_get BACKUP_S3_BUCKET)/wiretrack"
+QUIET=0
+
+GN=$'\e[32m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m'
+ok() { [[ $QUIET == 1 ]] || echo -e " ${GN}✓${CL} $*"; }
+info() { [[ $QUIET == 1 ]] || echo -e " ${BL}…${CL} $*"; }
+die() { echo -e " ${RD}✗${CL} $*" >&2; logger -t wiretrack-backup "FAILED: $*" 2>/dev/null || true; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "Run wiretrack-backup as root."
+
+# The database name/connection the server uses (local socket or external server)
+pg_url() {
+    printf '%s' "$WIRETRACK_DATABASE_URL" | sed 's#^postgresql+psycopg://#postgresql://#'
+}
+pg_as_service() { sudo -u wiretrack env PGCONNECT_TIMEOUT=10 "$@"; }
+
+ready() {
+    [[ $KIND != none ]] || die "Backups are turned off. Turn them on with wiretrack-setup."
+    case $KIND in
+        smb | nfs)
+            # Touching the folder triggers the automount; refuse to write into an empty mount point
+            ls "$DIR" >/dev/null 2>&1 || true
+            mountpoint -q "/mnt/wiretrack/backup" || die "The backup share isn't connected (/mnt/wiretrack/backup). Is the NAS on?" ;;
+    esac
+    mkdir -p "$DIR/db"
+    chown wiretrack:wiretrack "$DIR" "$DIR/db" 2>/dev/null || true
+}
+
+run() {
+    local tag="${1:-}" stamp file
+    ready
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    file="$DIR/db/wiretrack-$stamp${tag:+-$tag}.dump"
+    info "Backing up the database"
+    pg_as_service pg_dump --format=custom --no-owner --dbname="$(pg_url)" --file="$file.part" ||
+        { rm -f "$file.part"; die "pg_dump failed"; }
+    mv "$file.part" "$file"
+    ok "Database → $file ($(du -h "$file" | cut -f1))"
+
+    if [[ $(conf_get BACKUP_KEY) == yes ]]; then
+        install -d -m 0700 "$DIR/key" 2>/dev/null || mkdir -p "$DIR/key"
+        cp /etc/wiretrack/secret.key "$DIR/key/secret.key"
+        chmod 0600 "$DIR/key/secret.key" 2>/dev/null || true
+        ok "Encryption key → $DIR/key/"
+    fi
+    # Photos/videos on this machine's disk are copied too; on a NAS they are already off this machine
+    if [[ $(conf_get MEDIA) == local && -d $WIRETRACK_MEDIA_DIR ]]; then
+        info "Copying photos and videos"
+        mkdir -p "$DIR/media"
+        cp -a --update "$WIRETRACK_MEDIA_DIR/." "$DIR/media/"
+        ok "Photos and videos → $DIR/media/"
+    fi
+    prune
+    if [[ $KIND == s3 ]]; then
+        info "Uploading to S3"
+        "${RCLONE[@]}" sync "$DIR" "$REMOTE" --exclude "*.part" || die "Upload to S3 failed"
+        ok "Uploaded to $(conf_get BACKUP_SOURCE)"
+    fi
+    date -Is >/var/lib/wiretrack/last-backup
+    logger -t wiretrack-backup "Backup done: $file" 2>/dev/null || true
+}
+
+# Keeps the newest backup of each of the last KEEP_DAYS days, and of each of the last KEEP_WEEKS
+# ISO weeks; deletes the rest. Backups tagged (e.g. before-update) are kept KEEP_DAYS days.
+prune() {
+    local now f day week age keep
+    now="$(date +%s)"
+    declare -A seen_day=() seen_week=()
+    while IFS= read -r f; do
+        day="$(basename "$f" | sed -E 's/^wiretrack-([0-9]{8})-.*/\1/')"
+        [[ $day =~ ^[0-9]{8}$ ]] || continue
+        age=$(( (now - $(date -d "$day" +%s)) / 86400 ))
+        week="$(date -d "$day" +%G-%V)"
+        keep=0
+        if ((age < KEEP_DAYS)) && [[ -z ${seen_day[$day]:-} ]]; then
+            seen_day[$day]=1; keep=1
+        fi
+        if ((age < KEEP_WEEKS * 7)) && [[ -z ${seen_week[$week]:-} ]]; then
+            seen_week[$week]=1; keep=1
+        fi
+        [[ $f == *-before-* ]] && ((age < KEEP_DAYS)) && keep=1
+        ((keep)) || rm -f "$f"
+    done < <(ls -1 "$DIR"/db/wiretrack-*.dump 2>/dev/null | sort -r)
+}
+
+list() {
+    if [[ $KIND == s3 ]]; then
+        "${RCLONE[@]}" lsf "$REMOTE/db" | sort -r
+    else
+        ready
+        ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null | while read -r f; do
+            printf '%s  %s\n' "$(du -h "$f" | cut -f1)" "$(basename "$f")"
+        done
+    fi
+}
+
+restore() {
+    local file="${1:-}"
+    ready
+    if [[ $KIND == s3 && -z $file ]]; then
+        info "Fetching the backup list from S3"
+        "${RCLONE[@]}" copy "$REMOTE/db" "$DIR/db"
+    fi
+    if [[ -z $file ]]; then
+        local items=() f
+        while read -r f; do items+=("$(basename "$f")" "$(du -h "$f" | cut -f1)"); done \
+            < <(ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null)
+        ((${#items[@]})) || die "There are no backups in $DIR/db."
+        file="$(whiptail --title "Restore a backup" --menu "Which backup? Everything changed since then is lost." \
+            20 74 10 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
+    fi
+    [[ $file == /* ]] || file="$DIR/db/$file"
+    [[ -f $file ]] || die "$file doesn't exist."
+    if [[ -t 0 ]]; then
+        whiptail --title "Restore a backup" --yesno "Replace WireTrack's database with\n$(basename "$file")?\n\nA backup of the current state is made first." 12 70 || exit 0
+    fi
+    run before-restore
+    info "Stopping WireTrack"
+    systemctl stop wiretrack.service
+    info "Restoring $(basename "$file")"
+    if [[ $(conf_get DB) == local ]]; then
+        sudo -u postgres psql -q -c "DROP DATABASE IF EXISTS wiretrack WITH (FORCE)"
+        sudo -u postgres psql -q -c "CREATE DATABASE wiretrack OWNER wiretrack ENCODING 'UTF8' TEMPLATE template0"
+        pg_as_service pg_restore --no-owner --exit-on-error --dbname="$(pg_url)" "$file"
+    else
+        pg_as_service pg_restore --no-owner --clean --if-exists --exit-on-error --dbname="$(pg_url)" "$file"
+    fi
+    if [[ -f $DIR/key/secret.key ]] && ! cmp -s "$DIR/key/secret.key" /etc/wiretrack/secret.key; then
+        cp /etc/wiretrack/secret.key "/etc/wiretrack/secret.key.replaced-$(date +%s)"
+        install -m 0640 -o root -g wiretrack "$DIR/key/secret.key" /etc/wiretrack/secret.key
+        ok "Encryption key restored"
+    fi
+    if [[ $(conf_get MEDIA) == local && -d $DIR/media ]]; then
+        cp -a --update "$DIR/media/." "$WIRETRACK_MEDIA_DIR/"
+        ok "Photos and videos restored"
+    fi
+    systemctl start wiretrack.service  # runs the database migrations for this version first
+    ok "Restored. WireTrack is running again."
+}
+
+cmd="${1:-}"
+shift || true
+case $cmd in
+    run)
+        tag=""
+        while [[ $# -gt 0 ]]; do
+            case $1 in --quiet) QUIET=1 ;; --tag) tag="${2:?}"; shift ;; esac
+            shift
+        done
+        run "$tag" ;;
+    list) list ;;
+    restore) restore "${1:-}" ;;
+    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 1 ;;
+esac

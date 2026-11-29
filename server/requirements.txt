@@ -1,0 +1,11 @@
+fastapi>=0.125,<1
+uvicorn[standard]>=0.30,<1
+SQLAlchemy>=2.0,<3
+alembic>=1.13,<2
+psycopg[binary]>=3.2,<4
+argon2-cffi>=23.1
+pyotp>=2.9
+PyJWT[crypto]>=2.9
+httpx>=0.27
+cryptography>=43
+python-multipart>=0.0.9

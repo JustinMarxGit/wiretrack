@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly WireTrack backup
+
+[Timer]
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

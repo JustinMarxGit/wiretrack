@@ -1,0 +1,21 @@
+"""What's new in each release, in plain language. The app shows it once after an update.
+
+Newest first. Add an entry here for every release (with the VERSION bump); a test checks it.
+"""
+
+CHANGELOG = [
+    {
+        "version": "0.1.0",
+        "title": "The foundation",
+        "items": [
+            "Install on Proxmox with one command, as an LXC or a VM. The database runs on the server's own drive "
+            "(or a drive you pick), photos and videos can go to your NAS, and backups run every night.",
+            "Nobody gets in unless an admin made their account or approved them.",
+            "Admins create users and roles with exactly the permissions they need. Two-step sign-in can be "
+            "required per role.",
+            "Single sign-on with NetBird, Authentik, Keycloak, Zitadel, Entra ID, Google or any OpenID Connect "
+            "provider.",
+            "Every sign-in and every change to who can do what is in the audit log.",
+        ],
+    },
+]

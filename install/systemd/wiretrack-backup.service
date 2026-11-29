@@ -1,0 +1,7 @@
+[Unit]
+Description=WireTrack backup
+After=postgresql.service remote-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wiretrack-backup run --quiet
