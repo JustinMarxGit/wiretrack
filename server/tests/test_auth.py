@@ -164,3 +164,9 @@ def test_failed_logins_are_audited(client, boss):
     client.post("/api/auth/login", json={"username": "ghost", "password": "whatever-123"})
     rows = client.get("/api/audit", headers=headers, params={"action": "login", "success": False}).json()
     assert any(r["actor"] == "ghost" and r["details"]["reason"] == "unknown_user" for r in rows)
+
+
+def test_home_page_says_whether_setup_is_done(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "setup isn't finished" in r.text
+    assert "default-src 'none'" in r.headers["content-security-policy"]
