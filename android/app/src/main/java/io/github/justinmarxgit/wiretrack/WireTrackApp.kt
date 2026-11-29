@@ -1,14 +1,25 @@
 package io.github.justinmarxgit.wiretrack
 
 import android.app.Application
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import io.github.justinmarxgit.wiretrack.data.Api
 import io.github.justinmarxgit.wiretrack.data.Session
+import io.github.justinmarxgit.wiretrack.data.Uploads
 import kotlinx.coroutines.flow.MutableSharedFlow
 
-class WireTrackApp : Application() {
+class WireTrackApp : Application(), SingletonImageLoader.Factory {
     val session by lazy { Session(this) }
     val api by lazy { Api(session) }
+    val uploads by lazy { Uploads(this, api) }
 
     /** wiretrack://auth/callback links from the browser after single sign-on */
     val ssoReturns = MutableSharedFlow<android.net.Uri>(replay = 1, extraBufferCapacity = 1)
+
+    // Thumbnails and photos load through the API client, so they carry the sign-in token
+    override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = { api.client })) }
+        .build()
 }

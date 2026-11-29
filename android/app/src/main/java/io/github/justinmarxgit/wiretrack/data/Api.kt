@@ -15,6 +15,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
@@ -31,7 +32,7 @@ class Api(private val session: Session) {
     private val jsonType = "application/json".toMediaType()
     private val refreshLock = Any()
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor(::authorize)
@@ -170,6 +171,82 @@ class Api(private val session: Session) {
         })
     suspend fun updateUser(id: String, body: JsonObject) = send<UserInfo>("PATCH", "/api/users/$id", body)
     suspend fun resetPassword(id: String) = send<TempPassword>("POST", "/api/users/$id/reset-password")
+
+    // Work --------------------------------------------------------------------------------
+
+    suspend fun meta() = get<Meta>("/api/meta")
+    suspend fun people() = get<List<Person>>("/api/people")
+
+    suspend fun tickets(q: String = "", open: Boolean? = true, assignee: String = "", siteId: String? = null): List<Ticket> {
+        val params = buildList {
+            if (q.isNotBlank()) add("q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
+            if (open != null) add("open=$open")
+            if (assignee.isNotBlank()) add("assignee=$assignee")
+            if (siteId != null) add("site_id=$siteId")
+        }
+        return get("/api/tickets" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+    }
+
+    suspend fun ticket(id: String) = get<Ticket>("/api/tickets/$id")
+    suspend fun createTicket(body: JsonObject) = send<Ticket>("POST", "/api/tickets", body)
+    suspend fun updateTicket(id: String, body: JsonObject) = send<Ticket>("PATCH", "/api/tickets/$id", body)
+    suspend fun addNote(ticketId: String, body: String) = send<Note>("POST", "/api/tickets/$ticketId/notes",
+        buildJsonObject { put("body", body) })
+    suspend fun deleteMedia(id: String) = call("DELETE", "/api/media/$id")
+
+    suspend fun sites(q: String = "") = get<List<Site>>("/api/sites" +
+        if (q.isBlank()) "" else "?q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
+    suspend fun createSite(body: JsonObject) = send<Site>("POST", "/api/sites", body)
+    suspend fun updateSite(id: String, body: JsonObject) = send<Site>("PUT", "/api/sites/$id", body)
+
+    fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
+    fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")
+
+    /** Multipart upload; the id makes a retry harmless (the server returns what already arrived). */
+    suspend fun uploadMedia(ticketId: String, id: String, file: java.io.File, contentType: String,
+                            thumb: java.io.File?, fields: Map<String, String>,
+                            progress: (Float) -> Unit): MediaItem = withContext(Dispatchers.IO) {
+        val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("id", id)
+        fields.forEach { (k, v) -> form.addFormDataPart(k, v) }
+        form.addFormDataPart("file", file.name, ProgressBody(file, contentType.toMediaType(), progress))
+        if (thumb != null) form.addFormDataPart("thumb", thumb.name, thumb.asRequestBody("image/jpeg".toMediaType()))
+        val request = Request.Builder().url(url("/api/tickets/$ticketId/media")).post(form.build()).build()
+        try {
+            client.newCall(request).execute().use { r ->
+                val text = r.body.string()
+                if (!r.isSuccessful) {
+                    val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    throw ApiException(r.code, o?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${r.code}",
+                        o?.get("message")?.jsonPrimitive?.contentOrNull ?: "The upload failed (${r.code}).")
+                }
+                json.decodeFromString<MediaItem>(text)
+            }
+        } catch (e: IOException) {
+            throw OfflineException(e)
+        }
+    }
+}
+
+/** Streams a file and reports how much has gone. */
+private class ProgressBody(private val file: java.io.File, private val type: okhttp3.MediaType,
+                           private val progress: (Float) -> Unit) : okhttp3.RequestBody() {
+    override fun contentType() = type
+    override fun contentLength() = file.length()
+    override fun writeTo(sink: okio.BufferedSink) {
+        val total = file.length().coerceAtLeast(1)
+        var sent = 0L
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                sink.write(buf, 0, n)
+                sent += n
+                progress(sent.toFloat() / total)
+            }
+        }
+    }
 }
 
 /** A plain-language line for any error. */

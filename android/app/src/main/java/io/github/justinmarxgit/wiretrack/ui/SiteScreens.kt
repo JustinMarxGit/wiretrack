@@ -1,0 +1,239 @@
+package io.github.justinmarxgit.wiretrack.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Directions
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Site
+import io.github.justinmarxgit.wiretrack.data.Ticket
+import io.github.justinmarxgit.wiretrack.data.friendly
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
+import kotlin.coroutines.resume
+
+@Composable
+fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var sites by remember { mutableStateOf<List<Site>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
+        try { sites = app.api.sites(query); error = null } catch (e: Exception) { error = e.friendly() }
+    }
+    Scaffold(floatingActionButton = {
+        if (canEdit) ExtendedFloatingActionButton(onClick = { open(Sub.Site(null)) },
+            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New site") })
+    }) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            OutlinedTextField(query, { query = it }, placeholder = { Text("Search sites or customers") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+            error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
+            val list = sites
+            when {
+                list == null && error == null -> Loading()
+                list != null && list.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(if (query.isBlank()) "No sites yet. Add the places you work at." else "Nothing matches \"$query\"")
+                }
+                list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(list, key = { it.id }) { s ->
+                        Card(onClick = { open(Sub.Site(s.id)) },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(s.name, style = MaterialTheme.typography.titleMedium)
+                                val bits = listOfNotNull(s.customerName.ifBlank { null }, s.address.ifBlank { null },
+                                    if (s.ticketsOpen > 0) "${s.ticketsOpen} open" else null)
+                                if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One fresh GPS/network fix, or the last known one if a fix can't be had quickly. */
+@SuppressLint("MissingPermission")
+suspend fun currentLocation(context: Context): Location? {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    val provider = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { lm.isProviderEnabled(it) }
+        ?: return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            lm.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(context)) { loc ->
+                cont.resume(loc ?: lm.getLastKnownLocation(provider))
+            }
+        }
+    }
+    @Suppress("DEPRECATION")
+    return lm.getLastKnownLocation(provider)
+}
+
+@Composable
+fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loaded by remember { mutableStateOf(id == null) }
+    var name by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var customer by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var lat by remember { mutableStateOf<Double?>(null) }
+    var lng by remember { mutableStateOf<Double?>(null) }
+    var radius by remember { mutableStateOf(100f) }
+    var tickets by remember { mutableStateOf<List<Ticket>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var locating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var savedNote by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(id) {
+        if (id == null) return@LaunchedEffect
+        try {
+            val s = app.api.sites().firstOrNull { it.id == id } ?: throw IllegalStateException("That site doesn't exist.")
+            name = s.name; address = s.address; customer = s.customerName; phone = s.customerPhone; notes = s.notes
+            lat = s.latitude; lng = s.longitude; radius = s.radiusM.toFloat()
+            tickets = app.api.tickets(open = null, siteId = id)
+            loaded = true
+        } catch (e: Exception) { error = e.friendly() }
+    }
+
+    fun locate() {
+        locating = true; error = null
+        scope.launch {
+            try {
+                val loc = currentLocation(context)
+                if (loc == null) error = "Couldn't get your location. Is location turned on?"
+                else { lat = loc.latitude; lng = loc.longitude }
+            } catch (e: Exception) { error = e.friendly() } finally { locating = false }
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) locate() else error = "WireTrack needs location permission to save where the site is."
+    }
+
+    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = onBack) {
+        ErrorBox(error)
+        if (!loaded) return@Page Loading()
+        savedNote?.let { NoteBox(it) }
+        Field(name, { name = it }, "Site name")
+        Field(address, { address = it }, "Address")
+        Field(customer, { customer = it }, "Customer")
+        Field(phone, { phone = it }, "Customer phone", keyboard = KeyboardType.Phone)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (phone.isNotBlank()) SecondButton("Call", {
+                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
+            }, modifier = Modifier.weight(1f))
+            if (lat != null || address.isNotBlank()) SecondButton("Directions", {
+                val geo = if (lat != null) "geo:$lat,$lng?q=$lat,$lng(${Uri.encode(name)})" else "geo:0,0?q=${Uri.encode(address)}"
+                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo))) }
+                catch (e: Exception) { error = "No maps app is installed." }
+            }, modifier = Modifier.weight(1f))
+        }
+        OutlinedTextField(notes, { notes = it }, label = { Text("Notes (gate code, where the DB board is…)") }, minLines = 2,
+            modifier = Modifier.fillMaxWidth())
+
+        Text("Location", style = MaterialTheme.typography.titleSmall)
+        Muted(if (lat != null) "%.5f, %.5f".format(lat, lng) + " · tickets filter to this site when you're within ${radius.toInt()} m"
+              else "Stand on site and tap below, so WireTrack knows when you're here.")
+        SecondButton(if (locating) "Getting your location…" else if (lat == null) "Use my location" else "Update to my location", {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (fine || coarse) locate()
+            else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }, enabled = !locating)
+        if (lat != null) {
+            Text("On-site distance: ${radius.toInt()} m")
+            Slider(value = radius, onValueChange = { radius = (it / 10).toInt() * 10f }, valueRange = 30f..1000f)
+        }
+
+        if (canEdit) BigButton(if (id == null) "Add site" else "Save site", {
+            busy = true; error = null; savedNote = null
+            scope.launch {
+                try {
+                    val body = buildJsonObject {
+                        put("name", name.trim()); put("address", address.trim()); put("customer_name", customer.trim())
+                        put("customer_phone", phone.trim()); put("notes", notes.trim()); put("radius_m", radius.toInt())
+                        lat?.let { put("latitude", it) }; lng?.let { put("longitude", it) }
+                        if (id == null) put("id", UUID.randomUUID().toString())
+                    }
+                    if (id == null) { app.api.createSite(body); onBack() } else { app.api.updateSite(id, body); savedNote = "Saved." }
+                } catch (e: Exception) { error = e.friendly() } finally { busy = false }
+            }
+        }, busy = busy, enabled = name.isNotBlank())
+
+        if (id != null) {
+            Text("Tickets here", style = MaterialTheme.typography.titleSmall)
+            if (tickets.isEmpty()) Muted("No tickets at this site yet.")
+            tickets.forEach { t ->
+                ListItem(headlineContent = { Text(t.title) },
+                    supportingContent = { Text("${t.number} · ${MetaCache.label(t.status)}") },
+                    modifier = Modifier.clickable { open(Sub.Ticket(t.id)) })
+            }
+            SecondButton("New ticket at this site", {
+                open(Sub.NewTicket(Site(id, name, address)))
+            })
+        }
+    }
+}

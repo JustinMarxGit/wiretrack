@@ -58,6 +58,10 @@ sealed interface Sub {
     data object Users : Sub
     data object NewUser : Sub
     data class User(val id: String) : Sub
+    data class Ticket(val id: String) : Sub
+    data class NewTicket(val site: io.github.justinmarxgit.wiretrack.data.Site?) : Sub
+    data class Site(val id: String?) : Sub
+    data class Media(val id: String, val kind: String, val number: String) : Sub
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -89,6 +93,14 @@ fun HomeScreen(app: WireTrackApp) {
         Sub.Users -> return UsersScreen(app, open = { stack.add(it) }, onBack = back)
         Sub.NewUser -> return NewUserScreen(app, onBack = back)
         is Sub.User -> return UserScreen(app, top.id, me, onBack = back)
+        is Sub.Ticket -> return TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
+            open = { stack.add(it) }, onBack = back)
+        is Sub.NewTicket -> return NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
+            stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
+        })
+        is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) },
+            onBack = back)
+        is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
         null -> {}
     }
 
@@ -105,6 +117,8 @@ fun HomeScreen(app: WireTrackApp) {
         Column(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
                 Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
+                Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
+                Tab.Sites -> SitesTab(app, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) })
                 else -> ComingSoon(tab)
             }
         }
@@ -114,11 +128,9 @@ fun HomeScreen(app: WireTrackApp) {
 @Composable
 private fun ComingSoon(tab: Tab) {
     val text = when (tab) {
-        Tab.Tickets -> "Tickets, notes, photos and videos arrive in the next build."
+        Tab.Tickets, Tab.Sites, Tab.More -> ""
         Tab.Inventory -> "The inventory, with installed-where tracking and checklists, is on its way."
-        Tab.Sites -> "Job sites, and filtering by where you're standing, are on their way."
         Tab.Time -> "Time on site and time entries are on their way."
-        Tab.More -> ""
     }
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {

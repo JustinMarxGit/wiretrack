@@ -112,3 +112,77 @@ data class RoleInfo(
 
 @Serializable
 data class TempPassword(@SerialName("temporary_password") val temporaryPassword: String)
+
+// Work ------------------------------------------------------------------------------------------
+
+@Serializable
+data class Ref(val id: String, val name: String)
+
+@Serializable
+data class StatusDef(val key: String, val label: String, val closed: Boolean = false)
+
+@Serializable
+data class Meta(val statuses: List<StatusDef> = emptyList(), val priorities: List<String> = emptyList())
+
+@Serializable
+data class Person(val id: String, val name: String, val username: String = "")
+
+@Serializable
+data class Site(
+    val id: String,
+    val name: String,
+    val address: String = "",
+    @SerialName("customer_name") val customerName: String = "",
+    @SerialName("customer_phone") val customerPhone: String = "",
+    val notes: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @SerialName("radius_m") val radiusM: Int = 100,
+    val archived: Boolean = false,
+    @SerialName("tickets_open") val ticketsOpen: Int = 0,
+)
+
+@Serializable
+data class Note(
+    val id: String,
+    val author: String = "",
+    @SerialName("author_id") val authorId: String? = null,
+    val body: String,
+    val visibility: String = "internal",
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("edited_at") val editedAt: String? = null,
+)
+
+@Serializable
+data class MediaItem(
+    val id: String,
+    val kind: String,
+    @SerialName("content_type") val contentType: String = "",
+    val size: Long = 0,
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("duration_ms") val durationMs: Int? = null,
+    val caption: String = "",
+    @SerialName("has_thumb") val hasThumb: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class Ticket(
+    val id: String,
+    val number: String,
+    val title: String,
+    val description: String = "",
+    val status: String = "open",
+    val priority: String = "normal",
+    val site: Ref? = null,
+    val assignee: Ref? = null,
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("closed_at") val closedAt: String? = null,
+    val notes: Int = 0,
+    val media: Int = 0,
+    @SerialName("notes_list") val notesList: List<Note> = emptyList(),
+    @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
+)

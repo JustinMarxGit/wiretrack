@@ -24,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // versionCode = major * 1000000 + minor * 10000 + patch * 100 + build
-        versionCode = 200001
-        versionName = "0.2.0-alpha1"
+        versionCode = 200002
+        versionName = "0.2.0-alpha2"
     }
 
     signingConfigs {
@@ -88,6 +88,9 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(libs.zxing.core)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.okhttp)
+    implementation(libs.exifinterface)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

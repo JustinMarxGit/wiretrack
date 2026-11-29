@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Camera output before upload, and videos fetched for playback -->
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="media" path="media/" />
+</paths>
