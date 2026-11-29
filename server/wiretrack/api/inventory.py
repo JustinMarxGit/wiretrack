@@ -253,6 +253,27 @@ def _render(s: Session, items: list[Item]) -> list[dict]:
     def ref(table, key):
         return {"id": str(key), "name": table[key]} if key in table else None
 
+    # The first photo of each item, shown next to its name in lists
+    photos: dict = {}
+    if items:
+        for item_id, media_id in s.execute(
+                select(Media.item_id, Media.id).where(Media.item_id.in_([i.id for i in items]), Media.kind == "photo",
+                                                      Media.thumb_path.isnot(None))
+                .order_by(Media.item_id, Media.created_at)):
+            photos.setdefault(item_id, str(media_id))
+        # A piece split off a roll shows the photo of the entry it came from
+        parents = {i.parent_id for i in items if i.id not in photos and i.parent_id}
+        if parents:
+            parent_photos: dict = {}
+            for item_id, media_id in s.execute(
+                    select(Media.item_id, Media.id).where(Media.item_id.in_(parents), Media.kind == "photo",
+                                                          Media.thumb_path.isnot(None))
+                    .order_by(Media.item_id, Media.created_at)):
+                parent_photos.setdefault(item_id, str(media_id))
+            for i in items:
+                if i.id not in photos and i.parent_id in parent_photos:
+                    photos[i.id] = parent_photos[i.parent_id]
+
     out = []
     for i in items:
         t = tickets.get(i.ticket_id)
@@ -265,7 +286,7 @@ def _render(s: Session, items: list[Item]) -> list[dict]:
             "install_location": i.install_location, "installed_at": i.installed_at, "low_stock": i.low_stock,
             "is_low": i.status == "in_stock" and i.low_stock is not None and i.quantity <= i.low_stock,
             "notes": i.notes, "fields": i.fields, "tags": i.tags,
-            "parent_id": str(i.parent_id) if i.parent_id else None,
+            "parent_id": str(i.parent_id) if i.parent_id else None, "photo": photos.get(i.id),
             "created_at": i.created_at, "updated_at": i.updated_at, "rev": i.rev,
         })
     return out

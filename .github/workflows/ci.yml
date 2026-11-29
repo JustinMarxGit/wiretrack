@@ -53,4 +53,4 @@ jobs:
         with:
           packages: "platforms;android-37.1 build-tools;36.1.0"
       - name: Build
-        run: ./gradlew assembleDebug --console=plain
+        run: ./gradlew assembleDebug testDebugUnitTest --console=plain

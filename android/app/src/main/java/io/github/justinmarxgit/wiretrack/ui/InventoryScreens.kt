@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,9 +32,12 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Search
@@ -118,9 +122,10 @@ private enum class Quick(val label: String, val status: String?, val low: Boolea
 data class ItemFilters(
     val categoryId: String? = null, val stockPlaceId: String? = null, val siteId: String? = null,
     val ticket: String = "", val tag: String? = null, val serial: Boolean? = null, val sort: String = "updated",
+    val openChecklist: Boolean = false,
 ) {
     val count get() = listOfNotNull(categoryId, stockPlaceId, siteId, ticket.ifBlank { null }, tag, serial).size +
-        if (sort != "updated") 1 else 0
+        (if (sort != "updated") 1 else 0) + (if (openChecklist) 1 else 0)
 }
 
 @Composable
@@ -142,6 +147,7 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
                 "category_id" to filters.categoryId, "stock_place_id" to filters.stockPlaceId,
                 "site_id" to filters.siteId, "ticket" to filters.ticket, "tag" to filters.tag,
                 "has_serial" to filters.serial?.toString(), "sort" to filters.sort,
+                "open_checklist" to if (filters.openChecklist) "true" else null,
             ))
             error = null
         } catch (e: Exception) { error = e.friendly() }
@@ -198,6 +204,7 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
 private fun ItemCard(meta: InvMeta?, i: Item, onClick: () -> Unit) {
     Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            ItemThumb(i)
             Column(Modifier.weight(1f)) {
                 Text(i.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val bits = listOfNotNull(i.category?.let { meta?.path(it.id)?.ifBlank { null } ?: it.name },
@@ -213,6 +220,20 @@ private fun ItemCard(meta: InvMeta?, i: Item, onClick: () -> Unit) {
                 }
             }
             Text(i.amount, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 12.dp))
+        }
+    }
+}
+
+/** The item's photo (or the roll it came from), so it's recognisable at a glance. */
+@Composable
+fun ItemThumb(i: Item, size: androidx.compose.ui.unit.Dp = 56.dp) {
+    val app = LocalContext.current.applicationContext as WireTrackApp
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small,
+        modifier = Modifier.padding(end = 12.dp).size(size)) {
+        if (i.photo != null) coil3.compose.AsyncImage(app.api.thumbUrl(i.photo), contentDescription = i.name,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Inventory2, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -260,6 +281,7 @@ private fun FiltersDialog(app: WireTrackApp, meta: InvMeta?, current: ItemFilter
                         meta!!.tags.forEach { t -> FilterChip(f.tag == t, { f = f.copy(tag = t) }, { Text(t) }) }
                     }
                 }
+                FilterChip(f.openChecklist, { f = f.copy(openChecklist = !f.openChecklist) }, { Text("Has an unfinished checklist") })
                 Text("Sort by", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("updated" to "Recently changed", "name" to "Name", "quantity" to "Most first",
@@ -294,7 +316,11 @@ private fun historyLine(meta: InvMeta?, action: String, d: JsonObject): String {
         "split_from" -> "Split off another entry ($qty)"
         "edited" -> "Details changed"
         "config_saved" -> "Configuration \"${v("name")}\" saved (version ${v("version")})"
-        else -> action
+        "login_added" -> "Login \"${v("label")}\" added"
+        "document_added" -> "Document \"${v("title")}\" added"
+        "checklist_started" -> "Checklist \"${v("name")}\" started"
+        "checklist_done" -> "Checklist \"${v("name")}\" finished"
+        else -> action.replace('_', ' ').replaceFirstChar { it.uppercase() }
     } + (if (action != "status") v("note")?.let { " — $it" } ?: "" else "")
 }
 
@@ -310,6 +336,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
     var action by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var addingConfig by remember { mutableStateOf(false) }
+    var pickingTemplate by remember { mutableStateOf(false) }
     var pendingCamera by remember { mutableStateOf<Uri?>(null) }
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
@@ -338,6 +365,13 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
             action = null
             // After a split the part that moved is the interesting one
             if (result.item.id != i.id) open(Sub.Item(result.item.id)) else reload++
+        }
+    }
+    if (i != null && pickingTemplate) TemplatePicker(app, canCreate = canEdit, onDismiss = { pickingTemplate = false },
+        onNew = { pickingTemplate = false; open(Sub.Template(null, i.id)) }) { t ->
+        pickingTemplate = false
+        scope.launch {
+            try { open(Sub.Run(app.api.startChecklist(i.id, t.id).id)) } catch (e: Exception) { error = e.friendly() }
         }
     }
     if (i != null && addingConfig) ConfigEditor(app, i.id, null, onDismiss = { addingConfig = false }) { addingConfig = false; reload++ }
@@ -410,6 +444,25 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
             i.tags.forEach { StatusPill(it) }
         }
         if (i.notes.isNotBlank()) Text(i.notes)
+
+        // Checklists
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Checklists", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (canEdit) TextButton(onClick = { pickingTemplate = true }) { Text("+ Add") }
+        }
+        if (i.checklists.isEmpty()) Muted("Commissioning or handover steps for this item.")
+        i.checklists.forEach { r ->
+            ListItem(
+                headlineContent = { Text(r.name) },
+                supportingContent = { Text(if (r.status == "done") "Done · ${shortTime(r.completedAt)}" else "${r.answered} of ${r.total} answered") },
+                leadingContent = { Icon(if (r.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Checklist, null,
+                    tint = if (r.status == "done") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                modifier = Modifier.clickable { open(Sub.Run(r.id)) },
+            )
+        }
+
+        LoginsSection(app, i, canEdit) { reload++ }
+        DocumentsSection(app, i, canEdit, open) { reload++ }
 
         // Photos (labels, serial plates, the installation)
         Row(verticalAlignment = Alignment.CenterVertically) {

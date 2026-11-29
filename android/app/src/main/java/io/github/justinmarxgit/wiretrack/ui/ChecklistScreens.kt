@@ -1,0 +1,309 @@
+package io.github.justinmarxgit.wiretrack.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Checklist
+import io.github.justinmarxgit.wiretrack.data.ChecklistRun
+import io.github.justinmarxgit.wiretrack.data.ChecklistTemplate
+import io.github.justinmarxgit.wiretrack.data.friendly
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+
+private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.d(k: String) = (this[k] as? JsonPrimitive)?.doubleOrNull
+
+/**
+ * Filling in a checklist. Visibility is worked out on the phone as you answer (the same engine
+ * as the server), so steps appear and disappear instantly; each answer is then saved.
+ * With runId null it's a dry run of a template being built: nothing is saved.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, JsonArray>? = null, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var run by remember { mutableStateOf<ChecklistRun?>(null) }
+    val answers = remember { mutableStateMapOf<String, JsonElement>() }
+    val who = remember { mutableStateMapOf<String, String>() }
+    var error by remember { mutableStateOf<String?>(null) }
+    val pending = remember { mutableMapOf<String, Job>() }
+    var photoFor by remember { mutableStateOf<String?>(null) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(runId) {
+        if (runId == null) return@LaunchedEffect
+        try {
+            val r = app.api.checklist(runId)
+            run = r
+            answers.clear(); who.clear()
+            r.answers.forEach { (k, a) -> answers[k] = a.value; who[k] = "${a.by} · ${shortTime(a.at)}" }
+        } catch (e: Exception) { error = e.friendly() }
+    }
+
+    val blocks = preview?.second ?: run?.blocks
+    val title = preview?.first ?: run?.name ?: "Checklist"
+    val result = remember(blocks, answers.toMap(), run?.item) {
+        blocks?.let { Checklist.evaluate(it, run?.item ?: JsonObject(emptyMap()), answers.toMap()) }
+    }
+
+    fun save(key: String, value: JsonElement, debounce: Long = 0) {
+        if (value is JsonNull || (value is JsonPrimitive && value.isString && value.content.isEmpty()) ||
+            (value is JsonArray && value.isEmpty()) || (value is JsonPrimitive && value.booleanOrNull == false)) answers.remove(key)
+        else answers[key] = value
+        val id = runId ?: return
+        pending[key]?.cancel()
+        pending[key] = scope.launch {
+            if (debounce > 0) delay(debounce)
+            try {
+                val r = app.api.answer(id, key, value)
+                run = r
+                r.answers[key]?.let { who[key] = "${it.by} · ${shortTime(it.at)}" } ?: who.remove(key)
+                error = null
+            } catch (e: Exception) { error = e.friendly() }
+        }
+    }
+
+    // Photo steps: the photo goes on the item, the answer remembers which one
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val key = photoFor
+        val uri = cameraUri
+        if (ok && key != null && uri != null && run != null) {
+            app.uploads.addToItem(run!!.itemId, uri, video = false)
+            save(key, JsonPrimitive("photo taken ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())}"))
+        }
+    }
+
+    Page(title, onBack = onBack) {
+        if (preview != null) NoteBox("Trying it out: answers here aren't saved.")
+        ErrorBox(error)
+        val r = result ?: return@Page Loading()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LinearProgressIndicator(progress = { if (r.total == 0) 1f else r.answered.toFloat() / r.total },
+                modifier = Modifier.weight(1f))
+            Text("  ${r.answered} of ${r.total}", style = MaterialTheme.typography.labelLarge)
+        }
+        // With nothing marked required, a checklist is done once every step is answered
+        val anyRequired = r.rows.any { it.kind == "step" && it.required }
+        if (r.complete && r.total > 0 && (anyRequired || r.answered == r.total)) Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+            Text(if (anyRequired) "  Everything required is done" else "  All done", color = MaterialTheme.colorScheme.primary)
+        }
+        for (row in r.rows) {
+            val indent = Modifier.padding(start = (row.depth * 16).dp)
+            when (row.kind) {
+                "heading" -> Text(row.label, style = MaterialTheme.typography.titleMedium, modifier = indent.padding(top = 8.dp))
+                "round" -> Text(row.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+                    modifier = indent.padding(top = 6.dp))
+                else -> {
+                    val block = Checklist.find(blocks!!, row.block) ?: continue
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium, modifier = indent) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StepInput(row, block, answers[row.key], onPhoto = {
+                                photoFor = row.key
+                                cameraUri(context, "jpg").also { cameraUri = it; takePhoto.launch(it) }
+                            }) { v, debounce -> save(row.key, v, debounce) }
+                            block.s("help")?.takeIf { it.isNotBlank() }?.let { Muted(it) }
+                            who[row.key]?.let { if (answers.containsKey(row.key)) Text(it, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?, onPhoto: () -> Unit,
+                      onChange: (JsonElement, Long) -> Unit) {
+    val label = row.label + if (row.required) " *" else ""
+    val current = (value as? JsonPrimitive)?.contentOrNull ?: ""
+    when (block.s("input")) {
+        "check" -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
+            .clickable { onChange(JsonPrimitive((value as? JsonPrimitive)?.booleanOrNull != true), 0) }) {
+            Checkbox(checked = (value as? JsonPrimitive)?.booleanOrNull == true, onCheckedChange = { onChange(JsonPrimitive(it), 0) })
+            Text(label, Modifier.weight(1f))
+        }
+        "yes_no" -> {
+            Text(label)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("yes" to "Yes", "no" to "No").forEach { (k, l) ->
+                    FilterChip(current == k, { onChange(if (current == k) JsonNull else JsonPrimitive(k), 0) }, { Text(l) })
+                }
+            }
+        }
+        "number" -> {
+            var text by remember(row.key) { mutableStateOf(current) }
+            val min = block.d("min")
+            val max = block.d("max")
+            val n = text.toDoubleOrNull()
+            val outOfRange = n != null && ((min != null && n < min) || (max != null && n > max))
+            OutlinedTextField(text, { t ->
+                text = t.filter { it.isDigit() || it == '.' || it == '-' }
+                val v = text.toDoubleOrNull()
+                if (text.isEmpty()) onChange(JsonNull, 600)
+                else if (v != null && !((min != null && v < min) || (max != null && v > max))) onChange(JsonPrimitive(v), 600)
+            }, label = { Text(label) }, singleLine = true, isError = outOfRange,
+                suffix = block.s("unit")?.takeIf { it.isNotBlank() }?.let { u -> { Text(u) } },
+                supportingText = if (min != null || max != null) ({
+                    Text(listOfNotNull(min?.let { "at least ${it.clean()}" }, max?.let { "at most ${it.clean()}" }).joinToString(", "))
+                }) else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+        }
+        "choice" -> {
+            Text(label)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                block["options"]?.jsonArray?.forEach { o ->
+                    val opt = o.jsonPrimitive.content
+                    FilterChip(current == opt, { onChange(if (current == opt) JsonNull else JsonPrimitive(opt), 0) }, { Text(opt) })
+                }
+            }
+        }
+        "multi" -> {
+            val chosen = (value as? JsonArray)?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
+            Text(label)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                block["options"]?.jsonArray?.forEach { o ->
+                    val opt = o.jsonPrimitive.content
+                    FilterChip(opt in chosen, {
+                        val next = if (opt in chosen) chosen - opt else chosen + opt
+                        onChange(JsonArray(next.map { JsonPrimitive(it) }), 0)
+                    }, { Text(opt) })
+                }
+            }
+        }
+        "photo" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label)
+                if (current.isNotBlank()) Muted("✓ $current (on the item's photos)")
+            }
+            IconButton(onClick = onPhoto) { Icon(Icons.Outlined.PhotoCamera, "Take the photo") }
+        }
+        "date" -> {
+            var text by remember(row.key) { mutableStateOf(current) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(text, { t ->
+                    text = t.take(10)
+                    if (Regex("""\d{4}-\d{2}-\d{2}""").matches(text)) onChange(JsonPrimitive(text), 300)
+                    else if (text.isEmpty()) onChange(JsonNull, 300)
+                }, label = { Text(label) }, placeholder = { Text("YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    text = java.time.LocalDate.now().toString(); onChange(JsonPrimitive(text), 0)
+                }) { Text("Today") }
+            }
+        }
+        else -> {
+            var text by remember(row.key) { mutableStateOf(current) }
+            OutlinedTextField(text, { text = it; onChange(if (it.isBlank()) JsonNull else JsonPrimitive(it), 800) },
+                label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+private fun Double.clean() = if (this % 1.0 == 0.0) toLong().toString() else toString()
+
+// Picking a template for an item ---------------------------------------------------------------------
+
+@Composable
+fun TemplatePicker(app: WireTrackApp, canCreate: Boolean, onNew: () -> Unit, onDismiss: () -> Unit,
+                   onPick: (ChecklistTemplate) -> Unit) {
+    var templates by remember { mutableStateOf<List<ChecklistTemplate>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { try { templates = app.api.templates() } catch (e: Exception) { error = e.friendly() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a checklist") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScrollCompat()) {
+                ErrorBox(error)
+                if (canCreate) ListItem(headlineContent = { Text("+ New checklist", color = MaterialTheme.colorScheme.primary) },
+                    supportingContent = { Text("Build one now; it's saved for next time too") },
+                    modifier = Modifier.clickable { onNew() })
+                templates?.forEach { t ->
+                    ListItem(headlineContent = { Text(t.name) },
+                        supportingContent = t.description.takeIf { it.isNotBlank() }?.let { { Text(it, maxLines = 2) } },
+                        modifier = Modifier.clickable { onPick(t) })
+                }
+                if (templates?.isEmpty() == true) Muted("No checklists yet.")
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** All templates, from More. */
+@Composable
+fun TemplatesScreen(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
+    var templates by remember { mutableStateOf<List<ChecklistTemplate>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { try { templates = app.api.templates() } catch (e: Exception) { error = e.friendly() } }
+    Page("Checklists", onBack = onBack, actions = {
+        if (canEdit) IconButton(onClick = { open(Sub.Template(null, null)) }) { Icon(Icons.Outlined.Add, "New checklist") }
+    }) {
+        Muted("Reusable checklists for items: steps, choices, and logic like \"only if three-phase\" or \"for each string\".")
+        ErrorBox(error)
+        if (canEdit) BigButton("New checklist", { open(Sub.Template(null, null)) })
+        val list = templates ?: return@Page Loading()
+        list.forEach { t ->
+            ListItem(headlineContent = { Text(t.name) },
+                supportingContent = { Text(listOfNotNull(t.description.ifBlank { null }, "version ${t.version}",
+                    if (t.used > 0) "used ${t.used}×" else null).joinToString(" · ")) },
+                modifier = Modifier.clickable { open(Sub.Template(t.id, null)) })
+        }
+    }
+}
+

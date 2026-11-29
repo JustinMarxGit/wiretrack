@@ -5,6 +5,25 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.4.0",
+        "title": "Checklists, device logins, manuals and item photos",
+        "items": [
+            "Checklists with real logic: tick boxes, yes/no, measurements, choices, photos and dates, plus "
+            "If / Else if / Else (with and, or, not) and Repeat (\"once per string\"). Build them on the phone and "
+            "Try it before saving.",
+            "Give a category its checklists and every new item in it starts them. Or add one to any item, even a "
+            "brand-new checklist straight from the item.",
+            "Every answer shows who gave it and when; the checklist is done once everything required is filled in. "
+            "Filter the inventory by \"Has an unfinished checklist\".",
+            "Logins and passwords per item (admin page, installer PIN, Wi-Fi key), kept encrypted. Showing one is "
+            "logged, and screenshots are blocked while it is visible.",
+            "Documents per item, such as the manual or datasheet. PDFs open right in the app; tick \"Use for every\" "
+            "to share a manual with every item of the same model.",
+            "Take a photo (or pick one) while adding an item. Lists and search results show it, so you can spot "
+            "the right part at a glance.",
+        ],
+    },
+    {
         "version": "0.3.0",
         "title": "The inventory",
         "items": [

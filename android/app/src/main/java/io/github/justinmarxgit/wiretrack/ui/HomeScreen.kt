@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Dns
@@ -70,6 +71,12 @@ sealed interface Sub {
     data class Item(val id: String) : Sub
     data class EditItem(val id: String?) : Sub
     data class Config(val itemId: String, val name: String) : Sub
+    data object Templates : Sub
+    /** attachTo: an item the new template is started on once saved */
+    data class Template(val id: String?, val attachTo: String?) : Sub
+    data class TryTemplate(val name: String, val blocks: String) : Sub
+    data class Run(val id: String) : Sub
+    data class Pdf(val id: String, val title: String) : Sub
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -87,11 +94,15 @@ fun HomeScreen(app: WireTrackApp) {
     var me by remember { mutableStateOf<Me?>(null) }
     var meError by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(refresh) {
         try { me = app.api.me(); meError = null } catch (e: Exception) { meError = e.friendly() }
     }
     val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
+    LaunchedEffect(stack.size) {
+        BuilderDrafts.keepOnly(stack.filterIsInstance<Sub.Template>().map { BuilderDrafts.key(it.id, it.attachTo) })
+    }
     // A place shared from Google Maps or Waze opens straight away
     val shared by app.sharedPlace.collectAsState()
     LaunchedEffect(shared) {
@@ -122,6 +133,21 @@ fun HomeScreen(app: WireTrackApp) {
             stack.removeLastOrNull()
             if (top.id == null) stack.add(Sub.Item(saved))
         })
+        Sub.Templates -> return TemplatesScreen(app, canEdit = me?.can("templates.edit") == true, open = { stack.add(it) },
+            onBack = back)
+        is Sub.Template -> return TemplateBuilderScreen(app, top.id, top.attachTo, open = { stack.add(it) }, onBack = back,
+            onSaved = { templateId ->
+                stack.removeLastOrNull()
+                val item = top.attachTo
+                if (item != null) scope.launch {
+                    runCatching { app.api.startChecklist(item, templateId) }.getOrNull()?.let { stack.add(Sub.Run(it.id)) }
+                }
+            })
+        is Sub.TryTemplate -> return ChecklistRunScreen(app, null,
+            preview = top.name to kotlinx.serialization.json.Json.parseToJsonElement(top.blocks) as kotlinx.serialization.json.JsonArray,
+            onBack = back)
+        is Sub.Run -> return ChecklistRunScreen(app, top.id, onBack = back)
+        is Sub.Pdf -> return PdfScreen(app, top.id, top.title, onBack = back)
         is Sub.Config -> return ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
         is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
             onBack = back)
@@ -188,6 +214,8 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
                 Icons.Outlined.Key) { if (!me.totpEnabled) open(Sub.TwoFactor) }
             if (me.hasPassword) MenuRow("Change password", null, Icons.Outlined.Password) { open(Sub.Password) }
             MenuRow("Signed-in devices", "Phones and browsers using your account", Icons.Outlined.Devices) { open(Sub.Devices) }
+            if (me.can("inventory.view")) MenuRow("Checklists", "Templates for inverters, DB boards and more",
+                Icons.Outlined.Checklist) { open(Sub.Templates) }
             if (me.can("users.manage")) {
                 HorizontalDivider()
                 MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }

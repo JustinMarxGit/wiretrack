@@ -184,3 +184,27 @@ def test_documents_and_sharing_by_model(client, boss):
     plain = _item(client, boss, name="Plain")
     assert client.post(f"/api/items/{plain['id']}/documents", headers=boss, data={"share_with_model": "true"},
                        files={"file": ("x.pdf", pdf, "application/pdf")}).status_code == 400
+
+
+def test_lists_show_each_items_photo(client, boss):
+    dev = _item(client, boss, name="Breaker 20A", quantity=10, unit="pcs")
+    plain = _item(client, boss, name="No photo")
+    buf = io.BytesIO()
+    Image.new("RGB", (640, 480), (200, 10, 10)).save(buf, "JPEG")
+    m = client.post(f"/api/items/{dev['id']}/media", headers=boss,
+                    files={"file": ("breaker.jpg", buf.getvalue(), "image/jpeg")}).json()
+    found = {i["name"]: i["photo"] for i in client.get("/api/items", headers=boss, params={"q": "breaker"}).json()}
+    assert found == {"Breaker 20A": m["id"]}
+    assert next(i for i in client.get("/api/items", headers=boss).json() if i["id"] == plain["id"])["photo"] is None
+
+
+def test_split_pieces_show_the_rolls_photo(client, boss):
+    roll = _item(client, boss)
+    buf = io.BytesIO()
+    Image.new("RGB", (100, 100), (0, 0, 0)).save(buf, "JPEG")
+    m = client.post(f"/api/items/{roll['id']}/media", headers=boss, files={"file": ("r.jpg", buf.getvalue(),
+                                                                                    "image/jpeg")}).json()
+    t = _ticket(client, boss)
+    part = client.post(f"/api/items/{roll['id']}/action", headers=boss,
+                       json={"action": "allocate", "ticket_id": t["id"], "quantity": 5}).json()["item"]
+    assert part["photo"] == m["id"]

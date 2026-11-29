@@ -44,7 +44,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** "2026-11-29T14:03:11+02:00" → "2026-11-29 14:03" */
-fun shortTime(iso: String?): String = iso?.replace('T', ' ')?.take(16) ?: "never"
+private val SHORT_TIME = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+/** A server timestamp in the phone's own time zone (the server may send UTC or its local offset) */
+fun shortTime(iso: String?): String {
+    if (iso == null) return "never"
+    return runCatching {
+        java.time.OffsetDateTime.parse(iso).atZoneSameInstant(java.time.ZoneId.systemDefault()).format(SHORT_TIME)
+    }.getOrElse { iso.replace('T', ' ').take(16) }
+}
 
 @Composable
 fun DevicesScreen(app: WireTrackApp, onBack: () -> Unit) {

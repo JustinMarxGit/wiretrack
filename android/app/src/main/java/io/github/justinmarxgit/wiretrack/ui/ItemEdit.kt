@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -81,6 +82,13 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     var pickingSite by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val photos = remember { mutableStateListOf<android.net.Uri>() }
+    var cameraFile by remember { mutableStateOf<android.net.Uri?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok -> if (ok) cameraFile?.let { photos.add(it) } }
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(5)) { photos.addAll(it) }
 
     LaunchedEffect(id) {
         try {
@@ -118,6 +126,22 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     Page(if (id == null) "Add item" else "Edit item", onBack = onBack) {
         ErrorBox(error)
         if (m == null || !loaded) return@Page Loading()
+        if (id == null) {
+            // A photo makes it easy to recognise in search results later
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                photos.forEach { uri ->
+                    coil3.compose.AsyncImage(uri, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.size(64.dp))
+                }
+                SecondButton("Take photo", {
+                    cameraUri(context, "jpg").also { cameraFile = it; takePhoto.launch(it) }
+                }, modifier = Modifier.weight(1f))
+                SecondButton("Gallery", {
+                    pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, modifier = Modifier.weight(1f))
+            }
+        }
         Field(name, { name = it }, "Name", supporting = "e.g. Sunsynk 8kW inverter, 6mm² twin & earth")
 
         Text("Category", style = MaterialTheme.typography.titleSmall)
@@ -217,6 +241,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
                         put("tags", buildJsonArray { tags.distinct().forEach { add(JsonPrimitive(it)) } })
                     }
                     val saved = if (id == null) app.api.createItem(body) else app.api.updateItem(id, body)
+                    photos.forEach { app.uploads.addToItem(saved.id, it, video = false) }
                     InvCache.get(app, fresh = true)
                     onSaved(saved.id)
                 } catch (e: Exception) { error = e.friendly() } finally { busy = false }
@@ -264,6 +289,9 @@ fun CategoryEditor(app: WireTrackApp, meta: InvMeta?, existing: InvCategory?, on
     var newUnit by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val checklists = remember { mutableStateListOf<String>().apply { existing?.checklists?.let { addAll(it) } } }
+    var templates by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.ChecklistTemplate>>(emptyList()) }
+    LaunchedEffect(Unit) { templates = runCatching { app.api.templates() }.getOrDefault(emptyList()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New category" else "Edit ${existing.name}") },
@@ -298,6 +326,15 @@ fun CategoryEditor(app: WireTrackApp, meta: InvMeta?, existing: InvCategory?, on
                         options = newOptions.split(",").map { it.trim() }.filter { it.isNotEmpty() }, unit = newUnit.trim()))
                     newLabel = ""; newOptions = ""; newUnit = ""
                 }) { Text("+ Add this detail") }
+                if (templates.isNotEmpty()) {
+                    Text("Checklists its new items start with", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        templates.forEach { t ->
+                            FilterChip(t.id in checklists, { if (t.id in checklists) checklists.remove(t.id) else checklists.add(t.id) },
+                                { Text(t.name) })
+                        }
+                    }
+                }
                 ErrorBox(error)
             }
         },
@@ -309,6 +346,7 @@ fun CategoryEditor(app: WireTrackApp, meta: InvMeta?, existing: InvCategory?, on
                         val body = buildJsonObject {
                             if (existing == null) put("id", UUID.randomUUID().toString())
                             put("name", name.trim()); parentId?.let { put("parent_id", it) }
+                            put("checklists", buildJsonArray { checklists.forEach { add(JsonPrimitive(it)) } })
                             put("fields", buildJsonArray {
                                 fields.forEach { f ->
                                     add(buildJsonObject {

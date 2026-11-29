@@ -550,6 +550,7 @@ private fun PartPicker(app: WireTrackApp, onDismiss: () -> Unit, onPick: (io.git
                     items(items, key = { it.id }) { i ->
                         ListItem(headlineContent = { Text(i.name) },
                             supportingContent = { Text(listOfNotNull(i.amount, i.stockPlace?.name, i.serial?.let { "SN $it" }).joinToString(" · ")) },
+                            leadingContent = { ItemThumb(i, 44.dp) },
                             modifier = Modifier.clickable { onPick(i) })
                     }
                     if (items.isEmpty()) item { Muted(if (query.isBlank()) "Nothing in stock yet." else "Nothing in stock matches.") }

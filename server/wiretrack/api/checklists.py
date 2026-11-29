@@ -230,7 +230,10 @@ def answer(run_id: uuid.UUID, body: AnswerBody, c: requires("inventory.edit"), s
     run.answers = answers
     after = run_json(s, run, item)
     was = run.status
-    run.status = "done" if after["complete"] and after["total"] > 0 else "open"
+    # With nothing marked required, a checklist is done once every step is answered
+    any_required = any(r["kind"] == "step" and r["required"] for r in after["rows"])
+    finished = after["complete"] and after["total"] > 0 and (any_required or after["answered"] == after["total"])
+    run.status = "done" if finished else "open"
     if run.status == "done" and was != "done":
         run.completed_at = now()
         s.add(ItemEvent(item_id=item.id, actor_id=c.user.id, actor_name=c.user.display_name or c.user.username,

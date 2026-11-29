@@ -63,11 +63,11 @@ def check_storage() -> Path:
             pass
         if not os.path.ismount(mount):
             raise ApiError(503, "storage_unavailable",
-                           "The photo storage (NAS) isn't connected right now. Try again in a minute.")
+                           "The file storage (NAS) isn't connected right now. Try again in a minute.")
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise ApiError(503, "storage_unavailable", f"Can't write to the photo storage: {e.strerror}")
+        raise ApiError(503, "storage_unavailable", f"Can't write to the file storage: {e.strerror}")
     return root
 
 

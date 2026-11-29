@@ -68,6 +68,17 @@ def test_filling_in_a_checklist(client, boss):
     assert [i["id"] for i in filtered] == [item["id"]]
 
 
+def test_all_optional_checklist_needs_every_step(client, boss):
+    t = _template(client, boss, {"name": "Tidy up", "blocks": [
+        {"type": "step", "id": "a", "label": "Swept", "input": "check"},
+        {"type": "step", "id": "b", "label": "Bins out", "input": "check"}]})
+    item = client.post("/api/items", headers=boss, json={"name": "Board"}).json()
+    run = client.post(f"/api/items/{item['id']}/checklists", headers=boss, json={"template_id": t["id"]}).json()
+    url = f"/api/checklists/{run['id']}/answer"
+    assert client.post(url, headers=boss, json={"key": "a", "value": True}).json()["status"] == "open"
+    assert client.post(url, headers=boss, json={"key": "b", "value": True}).json()["status"] == "done"
+
+
 def test_started_checklists_keep_their_copy(client, boss):
     t = _template(client, boss)
     item = client.post("/api/items", headers=boss, json={"name": "Inverter"}).json()

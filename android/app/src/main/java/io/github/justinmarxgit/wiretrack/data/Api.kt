@@ -253,6 +253,51 @@ class Api(private val session: Session) {
         }
     }
 
+    // Checklists, logins, documents -------------------------------------------------------
+
+    suspend fun templates() = get<List<ChecklistTemplate>>("/api/checklist-templates")
+    suspend fun template(id: String) = get<ChecklistTemplate>("/api/checklist-templates/$id")
+    suspend fun saveTemplate(id: String?, body: JsonObject) =
+        if (id == null) send<ChecklistTemplate>("POST", "/api/checklist-templates", body)
+        else send<ChecklistTemplate>("PUT", "/api/checklist-templates/$id", body)
+    suspend fun deleteTemplate(id: String) = call("DELETE", "/api/checklist-templates/$id")
+    suspend fun startChecklist(itemId: String, templateId: String) = send<ChecklistRun>(
+        "POST", "/api/items/$itemId/checklists", buildJsonObject { put("template_id", templateId) })
+    suspend fun checklist(id: String) = get<ChecklistRun>("/api/checklists/$id")
+    suspend fun answer(id: String, key: String, value: kotlinx.serialization.json.JsonElement) = send<ChecklistRun>(
+        "POST", "/api/checklists/$id/answer", buildJsonObject { put("key", key); put("value", value) })
+    suspend fun deleteChecklist(id: String) = call("DELETE", "/api/checklists/$id")
+
+    suspend fun saveLogin(itemId: String, loginId: String?, body: JsonObject) =
+        if (loginId == null) send<DeviceLogin>("POST", "/api/items/$itemId/logins", body)
+        else send<DeviceLogin>("PUT", "/api/logins/$loginId", body)
+    suspend fun revealLogin(id: String) = send<DeviceLogin>("POST", "/api/logins/$id/reveal")
+    suspend fun deleteLogin(id: String) = call("DELETE", "/api/logins/$id")
+
+    fun documentUrl(id: String) = url("/api/documents/$id/file")
+    suspend fun deleteDocument(id: String) = call("DELETE", "/api/documents/$id")
+    suspend fun uploadDocument(itemId: String, title: String, shareWithModel: Boolean, filename: String,
+                               file: java.io.File, progress: (Float) -> Unit): ItemDocument = withContext(Dispatchers.IO) {
+        val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("title", title).addFormDataPart("share_with_model", shareWithModel.toString())
+            .addFormDataPart("file", filename, ProgressBody(file, "application/octet-stream".toMediaType(), progress))
+            .build()
+        val request = Request.Builder().url(url("/api/items/$itemId/documents")).post(form).build()
+        try {
+            client.newCall(request).execute().use { r ->
+                val text = r.body.string()
+                if (!r.isSuccessful) {
+                    val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    throw ApiException(r.code, o?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${r.code}",
+                        o?.get("message")?.jsonPrimitive?.contentOrNull ?: "The upload failed (${r.code}).")
+                }
+                json.decodeFromString<ItemDocument>(text)
+            }
+        } catch (e: IOException) {
+            throw OfflineException(e)
+        }
+    }
+
     fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
     fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")
 

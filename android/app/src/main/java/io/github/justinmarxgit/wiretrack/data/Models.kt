@@ -223,7 +223,8 @@ data class FieldDef(val key: String = "", val label: String, val type: String = 
 
 @Serializable
 data class InvCategory(val id: String, val name: String, @SerialName("parent_id") val parentId: String? = null,
-                       val fields: List<FieldDef> = emptyList(), val items: Int = 0)
+                       val fields: List<FieldDef> = emptyList(), val items: Int = 0,
+                       val checklists: List<String> = emptyList())
 
 @Serializable
 data class StockPlace(val id: String, val name: String, val kind: String = "store", val archived: Boolean = false)
@@ -292,6 +293,10 @@ data class Item(
     val history: List<HistoryEntry> = emptyList(),
     @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
     val configs: List<ItemConfig>? = null,
+    val photo: String? = null,
+    val checklists: List<RunSummary> = emptyList(),
+    val logins: List<DeviceLogin>? = null,
+    val documents: List<ItemDocument> = emptyList(),
 ) {
     /** "100 m", "1 pcs" → "1", "2.5 m" */
     val amount get() = (if (quantity % 1.0 == 0.0) quantity.toLong().toString() else "%.2f".format(quantity).trimEnd('0').trimEnd('.')) +
@@ -305,3 +310,44 @@ data class Item(
 
 @Serializable
 data class ActionResult(val item: Item, val rest: Item? = null)
+
+// Checklists, logins, documents -------------------------------------------------------------------
+
+@Serializable
+data class ChecklistTemplate(
+    val id: String, val name: String, val description: String = "",
+    val blocks: kotlinx.serialization.json.JsonArray = kotlinx.serialization.json.JsonArray(emptyList()),
+    val version: Int = 1, val used: Int = 0,
+)
+
+@Serializable
+data class RunSummary(val id: String, val name: String, val status: String = "open", val answered: Int = 0,
+                      val total: Int = 0, val complete: Boolean = false, @SerialName("completed_at") val completedAt: String? = null)
+
+@Serializable
+data class Answer(val value: kotlinx.serialization.json.JsonElement = kotlinx.serialization.json.JsonNull,
+                  val by: String = "", val at: String = "")
+
+@Serializable
+data class ChecklistRun(
+    val id: String,
+    @SerialName("item_id") val itemId: String,
+    val name: String,
+    @SerialName("template_version") val templateVersion: Int = 1,
+    val blocks: kotlinx.serialization.json.JsonArray,
+    val answers: Map<String, Answer> = emptyMap(),
+    val status: String = "open",
+    val item: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+)
+
+@Serializable
+data class DeviceLogin(val id: String, val label: String, val username: String = "", val address: String = "",
+                       val note: String = "", @SerialName("has_secret") val hasSecret: Boolean = false,
+                       val secret: String? = null)
+
+@Serializable
+data class ItemDocument(val id: String, val title: String, val filename: String = "",
+                        @SerialName("content_type") val contentType: String = "", val size: Long = 0,
+                        val shared: Boolean = false, @SerialName("from_other_item") val fromOtherItem: Boolean = false) {
+    val isPdf get() = contentType == "application/pdf"
+}
