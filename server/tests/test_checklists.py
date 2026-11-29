@@ -130,3 +130,13 @@ def test_device_logins_are_secret(client, boss):
     # Technicians can (the built-in role has the permission)
     tech = make_user(client, boss, "sam")
     assert client.post(f"/api/logins/{login['id']}/reveal", headers=tech).status_code == 200
+
+
+def test_signature_steps(client, boss):
+    t = _template(client, boss, {"name": "Handover", "blocks": [
+        {"type": "step", "id": "sig", "label": "Customer signature", "input": "signature", "required": True}]})
+    item = client.post("/api/items", headers=boss, json={"name": "Board"}).json()
+    run = client.post(f"/api/items/{item['id']}/checklists", headers=boss, json={"template_id": t["id"]}).json()
+    out = client.post(f"/api/checklists/{run['id']}/answer", headers=boss,
+                      json={"key": "sig", "value": "Signed by Mrs Smith · 2026-11-29 15:40"}).json()
+    assert out["status"] == "done" and out["answers"]["sig"]["value"].startswith("Signed by Mrs Smith")

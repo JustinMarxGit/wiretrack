@@ -68,6 +68,9 @@ class Uploads(private val context: Context, private val api: Api) {
         run(item)
     }
 
+    /** Back online: everything that failed goes again. */
+    fun retryFailed() = _items.value.filter { it.error != null }.forEach { retry(it.id) }
+
     fun dismiss(id: String) = _items.update { list -> list.filterNot { it.id == id } }
 
     private fun set(id: String, change: (Item) -> Item) =

@@ -4,7 +4,13 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import android.graphics.Color
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import io.github.justinmarxgit.wiretrack.ui.AppRoot
 import io.github.justinmarxgit.wiretrack.ui.WireTrackTheme
 
@@ -15,7 +21,14 @@ class MainActivity : ComponentActivity() {
         handle(intent)
         val app = application as WireTrackApp
         setContent {
-            WireTrackTheme {
+            val look by app.looks.look.collectAsState()
+            // Status and navigation bar icons follow the app's light/dark choice, not just the phone's
+            val dark = when (look.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
+            LaunchedEffect(dark) {
+                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            WireTrackTheme(look) {
                 AppRoot(app)
             }
         }

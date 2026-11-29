@@ -128,16 +128,23 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
     var tickets by remember { mutableStateOf<List<Ticket>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
+    val look by app.looks.look.collectAsState()
+    // At a job site: its tickets first, until "Show all" (which lasts until the next site)
+    val here by app.tracker.here.collectAsState()
+    var showAllAt by rememberSaveable { mutableStateOf<String?>(null) }
+    val atSite = here?.takeIf { it.id != showAllAt }
+    val sent by app.offline.sent.collectAsState()
 
-    LaunchedEffect(query, filter, reload) {
+    LaunchedEffect(query, filter, reload, atSite?.id, sent) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250) // wait for typing to pause
         try {
             MetaCache.get(app)
+            val site = atSite?.id
             tickets = when (filter) {
-                Filter.Open -> app.api.tickets(query, open = true)
-                Filter.Mine -> app.api.tickets(query, open = true, assignee = "me")
-                Filter.Closed -> app.api.tickets(query, open = false)
-                Filter.All -> app.api.tickets(query, open = null)
+                Filter.Open -> app.api.tickets(query, open = true, siteId = site)
+                Filter.Mine -> app.api.tickets(query, open = true, assignee = "me", siteId = site)
+                Filter.Closed -> app.api.tickets(query, open = false, siteId = site)
+                Filter.All -> app.api.tickets(query, open = null, siteId = site)
             }
             error = null
         } catch (e: Exception) {
@@ -170,6 +177,16 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
                 }
                 IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "Refresh") }
             }
+            atSite?.let { h ->
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("At ${h.name}: showing ${tickets?.size ?: 0} ticket${if (tickets?.size == 1) "" else "s"}",
+                            Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        TextButton(onClick = { showAllAt = h.id }) { Text("Show all") }
+                    }
+                }
+            }
             error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
             val list = tickets
             when {
@@ -182,7 +199,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
                 }
                 list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(list, key = { it.id }) { t -> TicketCard(t) { open(Sub.Ticket(t.id)) } }
+                    items(list, key = { it.id }) { t -> TicketCard(t, look) { open(Sub.Ticket(t.id)) } }
                 }
             }
         }
@@ -190,7 +207,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
 }
 
 @Composable
-private fun TicketCard(t: Ticket, onClick: () -> Unit) {
+private fun TicketCard(t: Ticket, look: io.github.justinmarxgit.wiretrack.data.Look, onClick: () -> Unit) {
     Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(14.dp)) {
             Box(Modifier.width(4.dp).height(56.dp).padding(end = 0.dp)) {
@@ -204,7 +221,8 @@ private fun TicketCard(t: Ticket, onClick: () -> Unit) {
                     StatusPill(MetaCache.label(t.status), closed = t.closedAt != null)
                 }
                 Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val bits = listOfNotNull(t.site?.name, t.assignee?.name, if (t.media > 0) "${t.media} photo/video" else null,
+                val bits = listOfNotNull(t.site?.name?.takeIf { look.ticketCardSite },
+                    t.assignee?.name?.takeIf { look.ticketCardAssignee }, if (t.media > 0) "${t.media} photo/video" else null,
                     if (t.notes > 0) "${t.notes} note${if (t.notes == 1) "" else "s"}" else null)
                 if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
             }
@@ -475,6 +493,8 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                 }
             }
         }
+
+        TicketTime(app, t)
 
         TicketParts(app, t, canEdit, open)
 

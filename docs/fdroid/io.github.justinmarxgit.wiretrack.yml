@@ -1,0 +1,37 @@
+# F-Droid build recipe for WireTrack. Copy to metadata/ in a fork of https://gitlab.com/fdroid/fdroiddata
+# and open a merge request (see docs/fdroid/README.md).
+Categories:
+  - Office
+  - Professional
+License: GPL-3.0-only
+AuthorName: Justin Marx
+SourceCode: https://github.com/JustinMarxGit/wiretrack
+IssueTracker: https://github.com/JustinMarxGit/wiretrack/issues
+Changelog: https://github.com/JustinMarxGit/wiretrack/releases
+
+AutoName: WireTrack
+
+RepoType: git
+Repo: https://github.com/JustinMarxGit/wiretrack.git
+
+Builds:
+  - versionName: 0.5.0
+    versionCode: 500099
+    commit: v0.5.0
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y openjdk-17-jdk-headless
+      - update-alternatives --auto java
+    gradle:
+      - yes
+    # F-Droid updates the app itself: the built-in GitHub updater is left out
+    gradleprops:
+      - wiretrack.selfUpdate=false
+
+AllowedAPKSigningKeys: 7bf4234d51e4369e427f74d5260f8093411c717b38a87854ee390c375624f1b1
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 0.5.0
+CurrentVersionCode: 500099

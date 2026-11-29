@@ -74,7 +74,7 @@ sealed interface Block {
 }
 
 private val INPUT_LABELS = listOf("check" to "Tick box", "yes_no" to "Yes / no", "number" to "Number", "text" to "Text",
-    "choice" to "Choice", "multi" to "Several choices", "photo" to "Photo", "date" to "Date")
+    "choice" to "Choice", "multi" to "Several choices", "photo" to "Photo", "signature" to "Signature", "date" to "Date")
 private val OP_LABELS = listOf("eq" to "is", "ne" to "isn't", "gt" to "more than", "ge" to "at least", "lt" to "less than",
     "le" to "at most", "between" to "between", "contains" to "contains", "answered" to "is answered", "empty" to "is empty")
 private val BUILTIN_FIELDS = listOf("manufacturer" to "Item manufacturer", "model" to "Item model", "serial" to "Item serial",

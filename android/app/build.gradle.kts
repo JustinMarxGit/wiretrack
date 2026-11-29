@@ -24,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // versionCode = major * 10000000 + minor * 100000 + patch * 1000 + build (test builds 1-98, the release 99)
-        versionCode = 400099
-        versionName = "0.4.0"
+        versionCode = 500099
+        versionName = "0.5.0"
         // The app checks GitHub for new versions; F-Droid builds turn this off (-Pwiretrack.selfUpdate=false)
         buildConfigField("boolean", "SELF_UPDATE",
             (project.findProperty("wiretrack.selfUpdate")?.toString() ?: "true"))

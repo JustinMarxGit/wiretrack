@@ -351,3 +351,57 @@ data class ItemDocument(val id: String, val title: String, val filename: String 
                         val shared: Boolean = false, @SerialName("from_other_item") val fromOtherItem: Boolean = false) {
     val isPdf get() = contentType == "application/pdf"
 }
+
+// Time ------------------------------------------------------------------------------------------
+
+@Serializable
+data class TimeEntry(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    val user: String = "",
+    @SerialName("ticket_id") val ticketId: String? = null,
+    @SerialName("ticket_number") val ticketNumber: String? = null,
+    @SerialName("ticket_title") val ticketTitle: String? = null,
+    @SerialName("site_id") val siteId: String? = null,
+    val site: String? = null,
+    @SerialName("started_at") val startedAt: String,
+    @SerialName("ended_at") val endedAt: String? = null,
+    val minutes: Int = 0,
+    val running: Boolean = false,
+    val note: String = "",
+    val source: String = "manual",
+)
+
+@Serializable
+data class TimerState(val running: TimeEntry? = null)
+
+@Serializable
+data class SuggestionTicket(val id: String, val number: String, val title: String)
+
+@Serializable
+data class TimeSuggestion(
+    @SerialName("site_id") val siteId: String,
+    val site: String,
+    val start: String,
+    val end: String,
+    val minutes: Int,
+    @SerialName("still_there") val stillThere: Boolean = false,
+    val tickets: List<SuggestionTicket> = emptyList(),
+)
+
+@Serializable
+data class ReportGroup(val key: String, val label: String, val minutes: Int, val entries: Int)
+
+@Serializable
+data class TimeReport(val group: String, val groups: List<ReportGroup> = emptyList(),
+                      @SerialName("total_minutes") val totalMinutes: Int = 0)
+
+@Serializable
+data class Visit(val id: String, @SerialName("site_id") val siteId: String, val site: String? = null,
+                 @SerialName("entered_at") val enteredAt: String, @SerialName("left_at") val leftAt: String? = null,
+                 val user: String = "")
+
+@Serializable
+data class PrefsResponse(val prefs: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+                         @SerialName("default_look") val defaultLook: kotlinx.serialization.json.JsonObject =
+                             kotlinx.serialization.json.JsonObject(emptyMap()))

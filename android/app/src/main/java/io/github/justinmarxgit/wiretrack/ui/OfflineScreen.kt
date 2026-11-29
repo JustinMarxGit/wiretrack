@@ -1,0 +1,84 @@
+package io.github.justinmarxgit.wiretrack.ui
+
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Me
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun whenText(ms: Long) = if (ms == 0L) "never" else SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()).format(Date(ms))
+
+/** What's kept for working without signal, and what's waiting to be sent. */
+@Composable
+fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
+    val online by app.offline.online.collectAsState()
+    val outbox by app.offline.outbox.collectAsState()
+    val problems by app.offline.problems.collectAsState()
+    val lastSync by app.offline.lastSync.collectAsState()
+    Page("Working offline", onBack = onBack) {
+        NoteBox(if (online) "Connected to the server." else "No connection to the server. You can keep working: " +
+            "changes wait on this phone and are sent when the connection is back.")
+        Text("Tickets, sites, the inventory and checklists are kept on this phone so they open without signal. " +
+            "Without signal you can add tickets and notes, change a ticket's status, fill in checklists and log time.")
+        Muted("Downloaded for offline: ${whenText(lastSync)}. It refreshes every 15 minutes while the app is open.")
+        SecondButton("Download everything now", onClick = {
+            app.offline.prefetch(app.api, me?.can("inventory.view") == true, me?.can("time.track") == true)
+        }, enabled = online)
+
+        Text("Waiting to send (${outbox.size})", style = MaterialTheme.typography.titleSmall)
+        if (outbox.isEmpty()) Muted("Nothing waiting.")
+        else SecondButton("Send now", onClick = { app.offline.flush(app.api) }, enabled = online)
+        outbox.forEach { p ->
+            ListItem(headlineContent = { Text(p.label) },
+                supportingContent = { Text(whenText(p.createdAt)) },
+                trailingContent = { TextButton(onClick = { app.offline.discard(p) }) { Text("Discard") } })
+        }
+
+        if (problems.isNotEmpty()) {
+            Text("Couldn't be saved", style = MaterialTheme.typography.titleSmall)
+            Muted("The server refused these when they were sent, for example because the ticket was deleted meanwhile.")
+            problems.forEach { p ->
+                ListItem(headlineContent = { Text(p.label) }, supportingContent = { Text(p.message) },
+                    trailingContent = { TextButton(onClick = { app.offline.dismissProblem(p) }) { Text("OK") } })
+            }
+        }
+    }
+}
+
+/** The thin strip at the top while there's no connection or something is waiting. */
+@Composable
+fun OfflineStrip(app: WireTrackApp, onClick: () -> Unit) {
+    val online by app.offline.online.collectAsState()
+    val outbox by app.offline.outbox.collectAsState()
+    val problems by app.offline.problems.collectAsState()
+    if (online && outbox.isEmpty() && problems.isEmpty()) return
+    val text = when {
+        !online && outbox.isNotEmpty() -> "Offline · ${outbox.size} change${if (outbox.size == 1) "" else "s"} waiting to send"
+        !online -> "Offline · showing what's saved on this phone"
+        outbox.isNotEmpty() -> "Sending ${outbox.size} change${if (outbox.size == 1) "" else "s"}…"
+        else -> "${problems.size} change${if (problems.size == 1) "" else "s"} couldn't be saved · tap to see"
+    }
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, onClick = onClick) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.CloudOff, null, Modifier.padding(end = 8.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}

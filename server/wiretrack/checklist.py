@@ -6,7 +6,7 @@ in the app does exactly the same; both are tested against shared/checklist-vecto
 
 import re
 
-INPUTS = {"check", "yes_no", "number", "text", "choice", "multi", "photo", "date"}
+INPUTS = {"check", "yes_no", "number", "text", "choice", "multi", "photo", "signature", "date"}
 OPERATORS = {"eq", "ne", "lt", "le", "gt", "ge", "contains", "answered", "empty", "between"}
 BUILTINS = {"name", "manufacturer", "model", "serial", "status", "category"}
 MAX_DEPTH = 8

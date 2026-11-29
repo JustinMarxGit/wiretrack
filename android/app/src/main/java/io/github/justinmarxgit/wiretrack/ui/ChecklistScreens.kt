@@ -4,6 +4,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -80,6 +87,7 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
     var error by remember { mutableStateOf<String?>(null) }
     val pending = remember { mutableMapOf<String, Job>() }
     var photoFor by remember { mutableStateOf<String?>(null) }
+    var signFor by remember { mutableStateOf<String?>(null) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(runId) {
@@ -125,6 +133,18 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
         }
     }
 
+    signFor?.let { key ->
+        SignatureDialog(onDismiss = { signFor = null }) { name, png ->
+            signFor = null
+            run?.let { r ->
+                val f = java.io.File(context.cacheDir, "signature-${System.currentTimeMillis()}.png")
+                f.writeBytes(png)
+                app.uploads.addToItem(r.itemId, android.net.Uri.fromFile(f), video = false)
+            }
+            save(key, JsonPrimitive("Signed by $name · ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())}"))
+        }
+    }
+
     Page(title, onBack = onBack) {
         if (preview != null) NoteBox("Trying it out: answers here aren't saved.")
         ErrorBox(error)
@@ -153,7 +173,7 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
                             StepInput(row, block, answers[row.key], onPhoto = {
                                 photoFor = row.key
                                 cameraUri(context, "jpg").also { cameraUri = it; takePhoto.launch(it) }
-                            }) { v, debounce -> save(row.key, v, debounce) }
+                            }, onSign = { signFor = row.key }) { v, debounce -> save(row.key, v, debounce) }
                             block.s("help")?.takeIf { it.isNotBlank() }?.let { Muted(it) }
                             who[row.key]?.let { if (answers.containsKey(row.key)) Text(it, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -168,7 +188,7 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?, onPhoto: () -> Unit,
-                      onChange: (JsonElement, Long) -> Unit) {
+                      onSign: () -> Unit, onChange: (JsonElement, Long) -> Unit) {
     val label = row.label + if (row.required) " *" else ""
     val current = (value as? JsonPrimitive)?.contentOrNull ?: ""
     when (block.s("input")) {
@@ -231,6 +251,13 @@ private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?
                 if (current.isNotBlank()) Muted("✓ $current (on the item's photos)")
             }
             IconButton(onClick = onPhoto) { Icon(Icons.Outlined.PhotoCamera, "Take the photo") }
+        }
+        "signature" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label)
+                if (current.isNotBlank()) Muted("✓ $current")
+            }
+            TextButton(onClick = onSign) { Text(if (current.isBlank()) "Sign" else "Sign again") }
         }
         "date" -> {
             var text by remember(row.key) { mutableStateOf(current) }
@@ -307,3 +334,58 @@ fun TemplatesScreen(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit, on
     }
 }
 
+
+
+/** A finger signature with the signer's name. Gives back the name and the drawing as a PNG. */
+@Composable
+private fun SignatureDialog(onDismiss: () -> Unit, onDone: (String, ByteArray) -> Unit) {
+    val strokes = remember { androidx.compose.runtime.mutableStateListOf<List<androidx.compose.ui.geometry.Offset>>() }
+    var current by remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>>(emptyList()) }
+    var name by remember { mutableStateOf("") }
+    var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val ink = MaterialTheme.colorScheme.onSurface
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Signature") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name of the person signing") }, singleLine = true)
+                androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(180.dp)
+                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                    .onSizeChanged { size = it }
+                    .pointerInput(Unit) {
+                        detectDragGestures(onDragStart = { current = listOf(it) },
+                            onDragEnd = { strokes.add(current); current = emptyList() }) { change, _ ->
+                            current = current + change.position
+                        }
+                    }) {
+                    (strokes + listOf(current)).forEach { pts ->
+                        for (i in 1 until pts.size) drawLine(ink, pts[i - 1], pts[i], strokeWidth = 5f,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                }
+                Row {
+                    Muted("Sign with a finger above.")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { strokes.clear() }) { Text("Clear") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank() && strokes.isNotEmpty(), onClick = {
+                // Black ink on white, whatever the theme, so it prints and reads like paper
+                val w = size.width.coerceAtLeast(1); val h = size.height.coerceAtLeast(1)
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                canvas.drawColor(android.graphics.Color.WHITE)
+                val paint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.BLACK; strokeWidth = 5f; strokeCap = android.graphics.Paint.Cap.ROUND
+                    isAntiAlias = true
+                }
+                strokes.forEach { pts -> for (i in 1 until pts.size) canvas.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, paint) }
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                onDone(name.trim(), out.toByteArray())
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}

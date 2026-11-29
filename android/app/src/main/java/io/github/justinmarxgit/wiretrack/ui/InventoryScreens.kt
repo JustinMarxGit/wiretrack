@@ -126,6 +126,16 @@ data class ItemFilters(
 ) {
     val count get() = listOfNotNull(categoryId, stockPlaceId, siteId, ticket.ifBlank { null }, tag, serial).size +
         (if (sort != "updated") 1 else 0) + (if (openChecklist) 1 else 0)
+
+    fun toMap(): Map<String, String> = listOfNotNull(categoryId?.let { "category_id" to it },
+        stockPlaceId?.let { "stock_place_id" to it }, siteId?.let { "site_id" to it }, ticket.ifBlank { null }?.let { "ticket" to it },
+        tag?.let { "tag" to it }, serial?.let { "has_serial" to it.toString() }, ("sort" to sort).takeIf { sort != "updated" },
+        ("open_checklist" to "true").takeIf { openChecklist }).toMap()
+
+    companion object {
+        fun from(m: Map<String, String>) = ItemFilters(m["category_id"], m["stock_place_id"], m["site_id"], m["ticket"] ?: "",
+            m["tag"], m["has_serial"]?.toBooleanStrictOrNull(), m["sort"] ?: "updated", m["open_checklist"] == "true")
+    }
 }
 
 @Composable
@@ -137,6 +147,15 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     var items by remember { mutableStateOf<List<Item>?>(null) }
     var meta by remember { mutableStateOf(InvCache.meta) }
     var error by remember { mutableStateOf<String?>(null) }
+    val look by app.looks.look.collectAsState()
+    val saved by app.looks.filters.collectAsState()
+    var naming by remember { mutableStateOf(false) }
+    // At a job site: offer what's installed there (stock is in the van, so it isn't applied by itself)
+    val here by app.tracker.here.collectAsState()
+    var showAllAt by rememberSaveable { mutableStateOf<String?>(null) }
+    val atSite = here?.takeIf { it.id != showAllAt && filters.siteId == null && query.isBlank() }
+    val current = filters.toMap() + listOfNotNull(("quick" to quick.name).takeIf { quick != Quick.All },
+        query.ifBlank { null }?.let { "q" to it })
 
     LaunchedEffect(query, quick, filters) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
@@ -154,6 +173,17 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     }
 
     if (showFilters) FiltersDialog(app, meta, filters, onDismiss = { showFilters = false }) { filters = it; showFilters = false }
+    if (naming) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { naming = false }, title = { Text("Save this filter") },
+            text = { OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Van stock") }, singleLine = true) },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    app.looks.saveFilter(io.github.justinmarxgit.wiretrack.data.SavedFilter(name.trim(), current)); naming = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } })
+    }
 
     Scaffold(floatingActionButton = {
         if (canEdit) ExtendedFloatingActionButton(onClick = { open(Sub.EditItem(null)) },
@@ -180,6 +210,36 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Quick.entries.forEach { q -> FilterChip(selected = quick == q, onClick = { quick = q }, label = { Text(q.label) }) }
             }
+            // Saved filters: one tap brings back a search, quick filter and filters together
+            if (saved.isNotEmpty() || current.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                saved.forEach { f ->
+                    val on = f.filters == current
+                    FilterChip(selected = on, onClick = {
+                        if (on) { filters = ItemFilters(); quick = Quick.All; query = "" } else {
+                            filters = ItemFilters.from(f.filters)
+                            quick = Quick.entries.firstOrNull { it.name == f.filters["quick"] } ?: Quick.All
+                            query = f.filters["q"] ?: ""
+                        }
+                    }, label = { Text(f.name) }, trailingIcon = if (on) { {
+                        Icon(Icons.Outlined.Close, "Delete saved filter", Modifier.clickable { app.looks.deleteFilter(f.name) })
+                    } } else null)
+                }
+                if (current.isNotEmpty() && saved.none { it.filters == current }) TextButton(onClick = { naming = true }) {
+                    Text("Save filter")
+                }
+            }
+            atSite?.let { h ->
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("At ${h.name}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        TextButton(onClick = { filters = filters.copy(siteId = h.id); quick = Quick.All }) { Text("Show what's here") }
+                        IconButton(onClick = { showAllAt = h.id }) { Icon(Icons.Outlined.Close, "Hide") }
+                    }
+                }
+            }
             error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
             val list = items
             when {
@@ -193,7 +253,7 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
                 list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item { Muted("${list.size} ${if (list.size == 1) "entry" else "entries"}") }
-                    items(list, key = { it.id }) { i -> ItemCard(meta, i) { open(Sub.Item(i.id)) } }
+                    items(list, key = { it.id }) { i -> ItemCard(meta, i, look.photosInLists) { open(Sub.Item(i.id)) } }
                 }
             }
         }
@@ -201,10 +261,10 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
 }
 
 @Composable
-private fun ItemCard(meta: InvMeta?, i: Item, onClick: () -> Unit) {
+private fun ItemCard(meta: InvMeta?, i: Item, photo: Boolean, onClick: () -> Unit) {
     Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            ItemThumb(i)
+            if (photo) ItemThumb(i)
             Column(Modifier.weight(1f)) {
                 Text(i.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val bits = listOfNotNull(i.category?.let { meta?.path(it.id)?.ifBlank { null } ?: it.name },

@@ -54,14 +54,17 @@ class Session(context: Context) {
         if (_state.value.restrictions != restrictions) _state.value = _state.value.copy(restrictions = restrictions)
     }
 
+    /** Set by the app: removes what's kept for offline use (wipe: the outbox too). */
+    var onSignOut: ((wipe: Boolean) -> Unit)? = null
+
     /** wipe: the admin asked for this phone's WireTrack data to be removed. */
     fun signOut(reason: String? = null, wipe: Boolean = false) {
+        onSignOut?.invoke(wipe)
         secure.put("access", null)
         secure.put("refresh", null)
         prefs.edit().remove("restrictions").apply()
         if (wipe) {
             secure.clear()
-            // Offline data (from the sync milestone on) is removed here too
         }
         _state.value = _state.value.copy(signedIn = false, restrictions = emptyList(), endedBecause = reason)
     }

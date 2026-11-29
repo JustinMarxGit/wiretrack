@@ -29,7 +29,7 @@ cases: a template, the item it's attached to, the answers so far, and what must 
 }
 ```
 
-Inputs: `check`, `yes_no`, `number`, `text`, `choice`, `multi`, `photo`, `date`.
+Inputs: `check`, `yes_no`, `number`, `text`, `choice`, `multi`, `photo`, `signature` (who signed and when; the drawing goes on the item), `date`.
 
 Conditions: `{"all": [...]}`, `{"any": [...]}`, `{"not": cond}`, `{"value": true|false}`, or a comparison
 `{"op": OP, "left": OPERAND, "right": OPERAND, "right2": OPERAND}` with OP one of

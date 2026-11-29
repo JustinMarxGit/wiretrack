@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -27,7 +28,7 @@ class ApiException(val status: Int, val code: String, message: String) : Excepti
 /** The server couldn't be reached at all. */
 class OfflineException(cause: Throwable) : Exception("Can't reach the server. Check your connection.", cause)
 
-class Api(private val session: Session) {
+class Api(private val session: Session, val offline: Offline? = null) {
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val jsonType = "application/json".toMediaType()
     private val refreshLock = Any()
@@ -103,9 +104,12 @@ class Api(private val session: Session) {
         if (!auth) builder.header("X-No-Auth", "1")
         val payload = body?.toString()?.toRequestBody(jsonType)
         builder.method(method, payload ?: if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody(jsonType) else null)
+        // Answers are kept for offline use (not ones from a server that isn't set up yet)
+        val keep = method == "GET" && auth && base == null
         try {
             client.newCall(builder.build()).execute().use { r ->
                 val text = r.body.string()
+                offline?.markOnline(true)
                 if (!r.isSuccessful) {
                     val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                     throw ApiException(
@@ -114,12 +118,25 @@ class Api(private val session: Session) {
                         o?.get("message")?.jsonPrimitive?.contentOrNull ?: "The server answered ${r.code}.",
                     )
                 }
+                if (keep) offline?.save(path, text)
                 text
             }
         } catch (e: IOException) {
+            if (base == null) offline?.markOnline(false)
+            if (keep) offline?.saved(path)?.let { return@withContext it }
             throw OfflineException(e)
         }
     }
+
+    /** True when there's no signal: the change was put in the outbox instead. */
+    private fun queue(method: String, path: String, body: JsonObject?, label: String, kind: String,
+                      owner: String?, id: String = java.util.UUID.randomUUID().toString()): Boolean {
+        val o = offline ?: return false
+        o.enqueue(Offline.Pending(id, method, path, body, label, kind, owner))
+        return true
+    }
+
+    private fun nowIso(): String = java.time.OffsetDateTime.now().toString()
 
     suspend inline fun <reified T> get(path: String, base: String? = null, auth: Boolean = true): T =
         json.decodeFromString(call("GET", path, base = base, auth = auth))
@@ -184,16 +201,95 @@ class Api(private val session: Session) {
             if (assignee.isNotBlank()) add("assignee=$assignee")
             if (siteId != null) add("site_id=$siteId")
         }
-        return get("/api/tickets" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+        val list: List<Ticket> = try {
+            get("/api/tickets" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+        } catch (e: OfflineException) {
+            // No saved copy of this search: search the saved full list on the phone
+            val all = runCatching { get<List<Ticket>>("/api/tickets") }.getOrNull()
+                ?: runCatching { get<List<Ticket>>("/api/tickets?open=true") }.getOrNull() ?: throw e
+            val words = q.trim().lowercase()
+            all.filter { t ->
+                (words.isEmpty() || listOf(t.number, t.title, t.site?.name ?: "").any { it.lowercase().contains(words) }) &&
+                    (siteId == null || t.site?.id == siteId) && (assignee.isBlank() || t.assignee?.id == assignee)
+            }
+        }
+        // Tickets made without signal show at the top until the server numbers them
+        val waiting = if (open == false) emptyList() else pendingTickets()
+            .filter { p -> list.none { it.id == p.id } && (siteId == null || p.site?.id == siteId) }
+        // Changes still waiting (a new status) show in the list too
+        val edits = offline?.outbox?.value.orEmpty().filter { it.kind == "ticket_edit" }
+        return waiting + list.map { t ->
+            edits.filter { it.owner == t.id }.fold(t) { acc, p ->
+                acc.copy(status = p.body?.get("status")?.jsonPrimitive?.contentOrNull ?: acc.status,
+                    priority = p.body?.get("priority")?.jsonPrimitive?.contentOrNull ?: acc.priority,
+                    title = p.body?.get("title")?.jsonPrimitive?.contentOrNull ?: acc.title)
+            }
+        }
     }
 
-    suspend fun ticket(id: String) = get<Ticket>("/api/tickets/$id")
-    suspend fun createTicket(body: JsonObject) = send<Ticket>("POST", "/api/tickets", body)
-    suspend fun updateTicket(id: String, body: JsonObject) = send<Ticket>("PATCH", "/api/tickets/$id", body)
+    private fun pendingTickets(): List<Ticket> = offline?.outbox?.value.orEmpty().filter { it.kind == "ticket" }.mapNotNull { p ->
+        val b = p.body ?: return@mapNotNull null
+        Ticket(id = p.owner ?: return@mapNotNull null, number = "PENDING",
+            title = b["title"]?.jsonPrimitive?.contentOrNull ?: "", description = b["description"]?.jsonPrimitive?.contentOrNull ?: "",
+            status = b["status"]?.jsonPrimitive?.contentOrNull ?: "open", priority = b["priority"]?.jsonPrimitive?.contentOrNull ?: "normal",
+            site = b["site_id"]?.jsonPrimitive?.contentOrNull?.let { Ref(it, "") }, createdBy = "you (waiting to send)",
+            createdAt = nowIso())
+    }
+
+    suspend fun ticket(id: String): Ticket {
+        val t = try {
+            get<Ticket>("/api/tickets/$id")
+        } catch (e: OfflineException) {
+            pendingTickets().firstOrNull { it.id == id } ?: throw e
+        }
+        // Notes and changes still waiting to be sent show straight away
+        var out = t
+        offline?.pendingFor(id)?.forEach { p ->
+            val b = p.body ?: return@forEach
+            when (p.kind) {
+                "note" -> out = out.copy(notesList = out.notesList + Note(
+                    id = b["id"]?.jsonPrimitive?.contentOrNull ?: p.id, author = "You (waiting to send)",
+                    body = b["body"]?.jsonPrimitive?.contentOrNull ?: "", createdAt = nowIso()))
+                "ticket_edit" -> out = out.copy(
+                    status = b["status"]?.jsonPrimitive?.contentOrNull ?: out.status,
+                    priority = b["priority"]?.jsonPrimitive?.contentOrNull ?: out.priority,
+                    title = b["title"]?.jsonPrimitive?.contentOrNull ?: out.title)
+            }
+        }
+        return out
+    }
+
+    suspend fun createTicket(body: JsonObject): Ticket {
+        // An id and the day it was made, so a ticket made offline gets that day's number and is never made twice
+        val id = body["id"]?.jsonPrimitive?.contentOrNull ?: java.util.UUID.randomUUID().toString()
+        val full = JsonObject(body + mapOf("id" to kotlinx.serialization.json.JsonPrimitive(id),
+            "created_on" to kotlinx.serialization.json.JsonPrimitive(java.time.LocalDate.now().toString())))
+        return try {
+            send("POST", "/api/tickets", full)
+        } catch (e: OfflineException) {
+            if (!queue("POST", "/api/tickets", full, "New ticket \"${body["title"]?.jsonPrimitive?.contentOrNull}\"", "ticket", id)) throw e
+            pendingTickets().first { it.id == id }
+        }
+    }
+
+    suspend fun updateTicket(id: String, body: JsonObject): Ticket = try {
+        send("PATCH", "/api/tickets/$id", body)
+    } catch (e: OfflineException) {
+        if (!queue("PATCH", "/api/tickets/$id", body, "Change to a ticket", "ticket_edit", id)) throw e
+        ticket(id)
+    }
     suspend fun deleteTicket(id: String, number: String) =
         call("DELETE", "/api/tickets/$id?confirm=" + java.net.URLEncoder.encode(number, "UTF-8"))
-    suspend fun addNote(ticketId: String, body: String) = send<Note>("POST", "/api/tickets/$ticketId/notes",
-        buildJsonObject { put("body", body) })
+    suspend fun addNote(ticketId: String, body: String): Note {
+        val id = java.util.UUID.randomUUID().toString()
+        val payload = buildJsonObject { put("id", id); put("body", body) }
+        return try {
+            send("POST", "/api/tickets/$ticketId/notes", payload)
+        } catch (e: OfflineException) {
+            if (!queue("POST", "/api/tickets/$ticketId/notes", payload, "Note: ${body.take(40)}", "note", ticketId, id)) throw e
+            Note(id = id, author = "You (waiting to send)", body = body, createdAt = nowIso())
+        }
+    }
     suspend fun deleteMedia(id: String) = call("DELETE", "/api/media/$id")
 
     suspend fun sites(q: String = "") = get<List<Site>>("/api/sites" +
@@ -210,9 +306,19 @@ class Api(private val session: Session) {
     suspend fun inventoryMeta() = get<InvMeta>("/api/inventory/meta")
 
     suspend fun items(filters: Map<String, String?>): List<Item> {
-        val q = filters.filterValues { !it.isNullOrBlank() }
-            .map { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }.joinToString("&")
-        return get("/api/items" + if (q.isEmpty()) "" else "?$q")
+        val active = filters.filterValues { !it.isNullOrBlank() }
+        val q = active.map { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }.joinToString("&")
+        return try {
+            get("/api/items" + if (q.isEmpty()) "" else "?$q")
+        } catch (e: OfflineException) {
+            // No saved copy of this filter: filter the saved full list on the phone (name and status only)
+            val all = runCatching { get<List<Item>>("/api/items") }.getOrNull() ?: throw e
+            val words = active["q"]?.trim()?.lowercase().orEmpty()
+            all.filter { i ->
+                (words.isEmpty() || listOfNotNull(i.name, i.serial, i.manufacturer, i.model).any { it.lowercase().contains(words) }) &&
+                    (active["status"] == null || i.status == active["status"])
+            }
+        }
     }
     suspend fun item(id: String) = get<Item>("/api/items/$id")
     suspend fun createItem(body: JsonObject) = send<Item>("POST", "/api/items", body)
@@ -263,9 +369,30 @@ class Api(private val session: Session) {
     suspend fun deleteTemplate(id: String) = call("DELETE", "/api/checklist-templates/$id")
     suspend fun startChecklist(itemId: String, templateId: String) = send<ChecklistRun>(
         "POST", "/api/items/$itemId/checklists", buildJsonObject { put("template_id", templateId) })
-    suspend fun checklist(id: String) = get<ChecklistRun>("/api/checklists/$id")
-    suspend fun answer(id: String, key: String, value: kotlinx.serialization.json.JsonElement) = send<ChecklistRun>(
-        "POST", "/api/checklists/$id/answer", buildJsonObject { put("key", key); put("value", value) })
+    suspend fun checklist(id: String): ChecklistRun {
+        var run = get<ChecklistRun>("/api/checklists/$id")
+        offline?.pendingFor(id, "answer")?.forEach { p -> run = withAnswer(run, p.body ?: return@forEach) }
+        return run
+    }
+
+    private fun withAnswer(run: ChecklistRun, b: JsonObject): ChecklistRun {
+        val key = b["key"]?.jsonPrimitive?.contentOrNull ?: return run
+        val value = b["value"] ?: kotlinx.serialization.json.JsonNull
+        val answers = run.answers.toMutableMap()
+        if (value is kotlinx.serialization.json.JsonNull) answers.remove(key)
+        else answers[key] = Answer(value, "You (waiting to send)", nowIso())
+        return run.copy(answers = answers)
+    }
+
+    suspend fun answer(id: String, key: String, value: kotlinx.serialization.json.JsonElement): ChecklistRun {
+        val payload = buildJsonObject { put("key", key); put("value", value) }
+        return try {
+            send("POST", "/api/checklists/$id/answer", payload)
+        } catch (e: OfflineException) {
+            if (!queue("POST", "/api/checklists/$id/answer", payload, "Checklist answer", "answer", id)) throw e
+            withAnswer(get("/api/checklists/$id"), payload)
+        }
+    }
     suspend fun deleteChecklist(id: String) = call("DELETE", "/api/checklists/$id")
 
     suspend fun saveLogin(itemId: String, loginId: String?, body: JsonObject) =
@@ -297,6 +424,57 @@ class Api(private val session: Session) {
             throw OfflineException(e)
         }
     }
+
+    // Time ---------------------------------------------------------------------------------
+
+    suspend fun timeEntries(userId: String? = null, ticketId: String? = null, start: String? = null,
+                            end: String? = null): List<TimeEntry> {
+        val params = listOfNotNull(userId?.let { "user_id=$it" }, ticketId?.let { "ticket_id=$it" },
+            start?.let { "start=$it" }, end?.let { "end=$it" })
+        val list = get<List<TimeEntry>>("/api/time" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+        val waiting = offline?.outbox?.value.orEmpty().filter { it.kind == "time" && (ticketId == null || it.owner == ticketId) }
+            .mapNotNull { p -> p.body?.let { runCatching { json.decodeFromJsonElement<TimeEntry>(it) }.getOrNull() } }
+            .map { it.copy(user = "You (waiting to send)") }.filter { w -> list.none { it.id == w.id } }
+        return waiting + list
+    }
+
+    suspend fun timer() = get<TimerState>("/api/time/timer")
+    suspend fun startTimer(ticketId: String?, siteId: String?) = send<TimeEntry>("POST", "/api/time/timer/start",
+        buildJsonObject { ticketId?.let { put("ticket_id", it) }; siteId?.let { put("site_id", it) } })
+    suspend fun stopTimer() = send<JsonObject>("POST", "/api/time/timer/stop")
+
+    /** New entries can be logged offline (they carry their own id); edits need the server. */
+    suspend fun saveTimeEntry(id: String?, body: JsonObject, label: String = "Time entry"): TimeEntry {
+        if (id != null) return send("PUT", "/api/time/$id", body)
+        val newId = java.util.UUID.randomUUID().toString()
+        val full = JsonObject(body + ("id" to kotlinx.serialization.json.JsonPrimitive(newId)))
+        return try {
+            send("POST", "/api/time", full)
+        } catch (e: OfflineException) {
+            val owner = body["ticket_id"]?.jsonPrimitive?.contentOrNull
+            if (!queue("POST", "/api/time", full, label, "time", owner, newId)) throw e
+            json.decodeFromJsonElement<TimeEntry>(JsonObject(full + mapOf(
+                "user_id" to kotlinx.serialization.json.JsonPrimitive(""),
+                "minutes" to kotlinx.serialization.json.JsonPrimitive(0))))
+        }
+    }
+
+    suspend fun deleteTimeEntry(id: String) = call("DELETE", "/api/time/$id")
+    suspend fun suggestions(ticketId: String? = null, day: String? = null) = get<List<TimeSuggestion>>(
+        "/api/time/suggestions" + listOfNotNull(ticketId?.let { "ticket_id=$it" }, day?.let { "day=$it" })
+            .let { if (it.isEmpty()) "" else "?" + it.joinToString("&") })
+    suspend fun timeReport(start: String, end: String, group: String, userId: String? = null) = get<TimeReport>(
+        "/api/time/report?start=$start&end=$end&group=$group" + (userId?.let { "&user_id=$it" } ?: ""))
+    suspend fun saveVisits(visits: List<JsonObject>) = send<JsonObject>("POST", "/api/visits",
+        buildJsonObject { put("visits", kotlinx.serialization.json.JsonArray(visits)) })
+    suspend fun visits(start: String? = null, end: String? = null) = get<List<Visit>>("/api/visits" +
+        listOfNotNull(start?.let { "start=$it" }, end?.let { "end=$it" }).let { if (it.isEmpty()) "" else "?" + it.joinToString("&") })
+
+    // Preferences ----------------------------------------------------------------------------
+
+    suspend fun prefs() = get<PrefsResponse>("/api/me/prefs")
+    suspend fun savePrefs(prefs: JsonObject) = send<JsonObject>("PUT", "/api/me/prefs", buildJsonObject { put("prefs", prefs) })
+    suspend fun saveDefaultLook(look: JsonObject) = send<JsonObject>("PUT", "/api/settings/look", look)
 
     fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
     fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")

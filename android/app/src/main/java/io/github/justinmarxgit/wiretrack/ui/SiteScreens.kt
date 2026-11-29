@@ -112,7 +112,7 @@ fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
                 list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(list, key = { it.id }) { s ->
-                        Card(onClick = { open(Sub.Site(s.id)) },
+                        Card(onClick = { open(Sub.Site(s.id)) }, modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                             Column(Modifier.padding(14.dp)) {
                                 Text(s.name, style = MaterialTheme.typography.titleMedium)

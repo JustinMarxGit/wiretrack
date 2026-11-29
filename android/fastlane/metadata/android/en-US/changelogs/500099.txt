@@ -1,0 +1,6 @@
+• Time: timer per ticket, add time by hand, reports (share as CSV)
+• Time on site (optional): notices arriving at and leaving job sites and suggests the time
+• At a site, Tickets shows that site's tickets first
+• Works offline: saved copies, and changes wait until there's signal
+• Your own look: colours, dark mode, fonts, text size, gloves mode, tab order
+• Saved inventory filters and signature steps in checklists

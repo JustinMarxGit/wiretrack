@@ -15,7 +15,7 @@ import kotlinx.serialization.json.doubleOrNull
  * Running here means steps appear the moment an answer changes, with or without signal.
  */
 object Checklist {
-    val INPUTS = setOf("check", "yes_no", "number", "text", "choice", "multi", "photo", "date")
+    val INPUTS = setOf("check", "yes_no", "number", "text", "choice", "multi", "photo", "signature", "date")
     val OPERATORS = setOf("eq", "ne", "lt", "le", "gt", "ge", "contains", "answered", "empty", "between")
     private val BUILTINS = setOf("name", "manufacturer", "model", "serial", "status", "category")
     const val MAX_DEPTH = 8

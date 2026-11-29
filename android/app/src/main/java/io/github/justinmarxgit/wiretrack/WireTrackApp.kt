@@ -7,14 +7,20 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import io.github.justinmarxgit.wiretrack.data.Api
 import io.github.justinmarxgit.wiretrack.data.AppUpdates
+import io.github.justinmarxgit.wiretrack.data.Looks
+import io.github.justinmarxgit.wiretrack.data.Offline
+import io.github.justinmarxgit.wiretrack.data.SiteTracker
 import io.github.justinmarxgit.wiretrack.data.Session
 import io.github.justinmarxgit.wiretrack.data.Uploads
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class WireTrackApp : Application(), SingletonImageLoader.Factory {
     val session by lazy { Session(this) }
-    val api by lazy { Api(session) }
+    val offline by lazy { Offline(this) }
+    val api by lazy { Api(session, offline) }
     val uploads by lazy { Uploads(this, api) }
+    val looks by lazy { Looks(this) { api } }
+    val tracker by lazy { SiteTracker(this) }
     val appUpdates by lazy { AppUpdates(this) }
 
     /** wiretrack://auth/callback links from the browser after single sign-on */
@@ -22,6 +28,25 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
 
     /** Text shared to WireTrack from a maps app, waiting to become a site */
     val sharedPlace = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    override fun onCreate() {
+        super.onCreate()
+        session.onSignOut = { wipe ->
+            if (wipe) offline.wipe() else offline.clearCache()
+            looks.forget()
+            tracker.signedOut()
+        }
+        // Back online: send what waited, retry uploads, refresh the offline copy
+        offline.onReconnect = {
+            if (session.state.value.signedIn) {
+                offline.flush(api)
+                uploads.retryFailed()
+                tracker.flush()
+            }
+        }
+        offline.watchNetwork()
+        tracker.resume()
+    }
 
     // Thumbnails and photos load through the API client, so they carry the sign-in token
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)

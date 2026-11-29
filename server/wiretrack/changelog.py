@@ -5,6 +5,27 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.5.0",
+        "title": "Time, time on site, offline, your own look",
+        "items": [
+            "The Time tab: a timer (start it on a ticket, stop when done), add time by hand, and today's and this "
+            "week's totals. Every ticket shows its time too.",
+            "Time on site (switch it on under More): WireTrack notices when you arrive at and leave a job site and "
+            "suggests \"You were at Smith House 07:58–15:41. Add this?\", split over several tickets if you like.",
+            "At a job site, Tickets shows that site's tickets first, and Inventory offers what's installed there.",
+            "Reports per ticket, site, person or day, for this or last week or month, shareable as a "
+            "spreadsheet (CSV).",
+            "Works offline: tickets, sites, the inventory and checklists are kept on the phone. Without signal you can "
+            "add tickets and notes, change status, fill in checklists and log time; it's all sent when you're back.",
+            "Look and layout (under More): colours, light or dark, fonts (including the easy-to-read Atkinson), "
+            "text size, a gloves mode with bigger buttons, and which tabs show in which order. It follows you to "
+            "every phone.",
+            "Save inventory filters (\"Van stock\") and get them back with one tap.",
+            "Checklists can ask for a signature: the customer signs with a finger, and it's kept with the item.",
+            "A web admin page on the server (/admin) for people, roles, sign-in, the audit log and server updates.",
+        ],
+    },
+    {
         "version": "0.4.0",
         "title": "Checklists, device logins, manuals and item photos",
         "items": [

@@ -13,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Dns
@@ -77,19 +79,27 @@ sealed interface Sub {
     data class TryTemplate(val name: String, val blocks: String) : Sub
     data class Run(val id: String) : Sub
     data class Pdf(val id: String, val title: String) : Sub
+    data object TimeOnSite : Sub
+    data object Reports : Sub
+    data object Look : Sub
+    data object Offline : Sub
 }
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    Tickets("Tickets", Icons.Outlined.ConfirmationNumber),
-    Inventory("Inventory", Icons.Outlined.Inventory2),
-    Sites("Sites", Icons.Outlined.LocationOn),
-    Time("Time", Icons.Outlined.AccessTime),
-    More("More", Icons.Outlined.MoreHoriz),
+private enum class Tab(val key: String, val label: String, val icon: ImageVector) {
+    Tickets("tickets", "Tickets", Icons.Outlined.ConfirmationNumber),
+    Inventory("inventory", "Inventory", Icons.Outlined.Inventory2),
+    Sites("sites", "Sites", Icons.Outlined.LocationOn),
+    Time("time", "Time", Icons.Outlined.AccessTime),
+    More("more", "More", Icons.Outlined.MoreHoriz),
 }
 
 @Composable
 fun HomeScreen(app: WireTrackApp) {
-    var tab by rememberSaveable { mutableStateOf(Tab.Tickets) }
+    val look by app.looks.look.collectAsState()
+    // The person's tabs, in their order (More always stays so settings can be reached)
+    val tabs = (look.tabs.mapNotNull { k -> Tab.entries.firstOrNull { it.key == k } } + Tab.More).distinct()
+    var tab by rememberSaveable { mutableStateOf(tabs.first()) }
+    if (tab !in tabs) tab = tabs.first()
     val stack = remember { mutableStateListOf<Sub>() }
     var me by remember { mutableStateOf<Me?>(null) }
     var meError by remember { mutableStateOf<String?>(null) }
@@ -99,6 +109,15 @@ fun HomeScreen(app: WireTrackApp) {
     LaunchedEffect(refresh) {
         try { me = app.api.me(); meError = null } catch (e: Exception) { meError = e.friendly() }
     }
+    // Once signed in: the person's look, offline copy kept fresh, and where the phone is
+    LaunchedEffect(Unit) {
+        app.looks.refresh()
+        app.tracker.checkOnce()
+        app.tracker.resume()
+        app.offline.keepFresh(app.api) { me?.let { it.can("inventory.view") to it.can("time.track") } }
+    }
+    val sent by app.offline.sent.collectAsState()
+    LaunchedEffect(sent) { if (sent > 0) refresh++ }
     val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
     LaunchedEffect(stack.size) {
         BuilderDrafts.keepOnly(stack.filterIsInstance<Sub.Template>().map { BuilderDrafts.key(it.id, it.attachTo) })
@@ -149,6 +168,10 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.Run -> return ChecklistRunScreen(app, top.id, onBack = back)
         is Sub.Pdf -> return PdfScreen(app, top.id, top.title, onBack = back)
         is Sub.Config -> return ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
+        Sub.TimeOnSite -> return TimeOnSiteScreen(app, onBack = back)
+        Sub.Reports -> return ReportsScreen(app, canViewAll = me?.can("time.view_all") == true, onBack = back)
+        Sub.Look -> return LookScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
+        Sub.Offline -> return OfflineScreen(app, me, onBack = back)
         is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
             onBack = back)
         null -> {}
@@ -157,7 +180,7 @@ fun HomeScreen(app: WireTrackApp) {
     Scaffold(
         bottomBar = {
             NavigationBar {
-                Tab.entries.forEach { t ->
+                tabs.forEach { t ->
                     NavigationBarItem(selected = tab == t, onClick = { tab = t },
                         icon = { Icon(t.icon, null) }, label = { Text(t.label) })
                 }
@@ -165,23 +188,22 @@ fun HomeScreen(app: WireTrackApp) {
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            OfflineStrip(app) { stack.add(Sub.Offline) }
             when (tab) {
                 Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
                 Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
                 Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true, open = { stack.add(it) })
                 Tab.Sites -> SitesTab(app, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) })
-                else -> ComingSoon(tab)
+                Tab.Time -> if (me?.can("time.track") == false) NoAccess(tab)
+                    else TimeTab(app, canViewAll = me?.can("time.view_all") == true, open = { stack.add(it) })
             }
         }
     }
 }
 
 @Composable
-private fun ComingSoon(tab: Tab) {
-    val text = when (tab) {
-        Tab.Tickets, Tab.Sites, Tab.More, Tab.Inventory -> ""
-        Tab.Time -> "Time on site and time entries are on their way."
-    }
+private fun NoAccess(tab: Tab) {
+    val text = "Your role doesn't include logging time. An admin can add it under Users → Roles."
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(tab.icon, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
@@ -216,6 +238,12 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             MenuRow("Signed-in devices", "Phones and browsers using your account", Icons.Outlined.Devices) { open(Sub.Devices) }
             if (me.can("inventory.view")) MenuRow("Checklists", "Templates for inverters, DB boards and more",
                 Icons.Outlined.Checklist) { open(Sub.Templates) }
+            MenuRow("Look and layout", "Colours, text size, tabs, gloves mode", Icons.Outlined.Palette) { open(Sub.Look) }
+            if (me.can("time.track")) MenuRow("Time on site", if (app.tracker.enabled.collectAsState().value) "On" else "Off",
+                Icons.Outlined.LocationOn) { open(Sub.TimeOnSite) }
+            MenuRow("Working offline", app.offline.outbox.collectAsState().value.size.let {
+                if (it > 0) "$it change${if (it == 1) "" else "s"} waiting to send" else "Saved on this phone, sent when online"
+            }, Icons.Outlined.CloudOff) { open(Sub.Offline) }
             if (me.can("users.manage")) {
                 HorizontalDivider()
                 MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
@@ -227,11 +255,22 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             MenuRow("App updates", appUpdate?.let { "Version ${it.name.ifBlank { it.tag }} is available" }
                 ?: "WireTrack ${BuildConfig.VERSION_NAME}", Icons.Outlined.SystemUpdate) { open(Sub.AppUpdate) }
         }
+        var confirmSignOut by remember { mutableStateOf(false) }
+        val waiting = app.offline.outbox.collectAsState().value.size
+        fun signOut() = scope.launch {
+            app.api.logout()
+            app.offline.wipe()
+            app.session.signOut()
+        }
+        if (confirmSignOut) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("$waiting change${if (waiting == 1) " hasn't" else "s haven't"} been sent to the server yet. " +
+                "Signing out deletes ${if (waiting == 1) "it" else "them"} from this phone.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false; signOut() }) {
+                Text("Sign out anyway", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Stay signed in") } })
         MenuRow("Sign out", null, Icons.AutoMirrored.Outlined.Logout) {
-            scope.launch {
-                app.api.logout()
-                app.session.signOut()
-            }
+            if (waiting > 0) confirmSignOut = true else signOut()
         }
         Text("WireTrack ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))

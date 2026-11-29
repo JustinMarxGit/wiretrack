@@ -1,0 +1,40 @@
+<p>WireTrack is a free, open-source ticketing and inventory system for installation electricians and small crews. It runs on your own server (a Proxmox container or VM), so your jobs, photos and customer details stay yours. This app is how you use it on site: one-handed, with gloves, in sunlight and without signal.</p>
+
+<p><b>Tickets and sites</b></p>
+<ul>
+<li>Tickets numbered by day (20261129-1, 20261129-2…), with status, priority, notes, photos and videos.</li>
+<li>Job sites with address, customer and a location on the map. Share a place from any maps app to add a site.</li>
+<li>When you arrive at a site, the app shows that site's tickets first.</li>
+</ul>
+
+<p><b>Inventory</b></p>
+<ul>
+<li>One big list of parts and devices: serial numbers when there is one, any unit (metres, rolls, boxes), categories you make on the spot.</li>
+<li>Always know where something is: in stock in the van, on a ticket, or installed at a site, and exactly where.</li>
+<li>Device logins kept encrypted, manuals and datasheets (PDFs open in the app), configurations with every version kept.</li>
+<li>Photos in the lists, search, filters and saved filters.</li>
+</ul>
+
+<p><b>Checklists with logic</b></p>
+<ul>
+<li>Tick boxes, measurements, choices, photos, signatures and dates.</li>
+<li>If / else if / else with and, or and not, and repeats ("once per string").</li>
+<li>Give a category its checklists and every new item starts them.</li>
+</ul>
+
+<p><b>Time</b></p>
+<ul>
+<li>A timer per ticket, or add time by hand.</li>
+<li>Optional time on site: the app notices when you arrive at and leave a job site and suggests "You were at Smith House 07:58–15:41. Add this?"</li>
+<li>Reports per ticket, site, person or day, shareable as CSV.</li>
+</ul>
+
+<p><b>Works offline</b>: everything you need is kept on the phone. Changes made without signal are sent when the connection is back.</p>
+
+<p><b>Your look</b>: colours, light or dark, fonts (including Atkinson Hyperlegible), text size and a gloves mode with extra-large buttons. It follows you to every phone.</p>
+
+<p><b>Secure by default</b>: nobody gets in unless an admin made their account. Two-step sign-in, roles with exactly the permissions you choose, optional single sign-on (OpenID Connect), and an audit log.</p>
+
+<p>You need a WireTrack server; setting one up takes one command on Proxmox. See https://github.com/JustinMarxGit/wiretrack</p>
+
+<p>No ads, no tracking, no Google services.</p>
