@@ -8,6 +8,8 @@
 # Backups go to the place chosen in wiretrack-setup (NAS share, NFS, a folder, or S3).
 # Kept: one per day for BACKUP_KEEP_DAYS days, one per week (Sunday) for BACKUP_KEEP_WEEKS weeks.
 set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
 ENV_FILE=/etc/wiretrack/wiretrack.env
 CONF=/etc/wiretrack/setup.conf

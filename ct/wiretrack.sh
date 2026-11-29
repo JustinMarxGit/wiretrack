@@ -361,7 +361,17 @@ wt_admin() {
         [[ $a == "$b" ]] || { bad "The passwords don't match."; return 2; }
         ADMIN_PASSWORD="$a"
     fi
-    ((${#ADMIN_PASSWORD} >= 10)) || { bad "Use at least 10 characters."; ADMIN_PASSWORD=""; return 2; }
+    # Same rules as the server, so the install can't fail at the very end
+    local why=""
+    ((${#ADMIN_PASSWORD} >= 10)) || why="Use at least 10 characters."
+    [[ -z $why && ${ADMIN_PASSWORD,,} == *"${ADMIN_USER,,}"* ]] && why="Don't put the username in the password."
+    [[ -z $why && $(printf '%s' "$ADMIN_PASSWORD" | fold -w1 | sort -u | wc -l) -lt 4 ]] && why="That password is too easy to guess."
+    case ${ADMIN_PASSWORD,,} in
+        password1 | password12 | password123 | 1234567890 | 12345678910 | qwertyuiop | iloveyou12 | letmein123 | welcome123 | \
+            admin12345 | administrator | changeme123 | wiretrack1 | wiretrack123 | electrician | qwerty1234 | abc1234567)
+            why="That password is too easy to guess." ;;
+    esac
+    [[ -z $why ]] || { bad "$why"; preset ADMIN_PASSWORD && exit 1; ADMIN_PASSWORD=""; return 2; }
     preset ADMIN_EMAIL || { ask ADMIN_EMAIL "Admin email" "Admin email (optional):" || return 1; }
 }
 wt_media() {
@@ -681,7 +691,7 @@ systemctl daemon-reload; systemctl restart container-getty@1.service' >>"$LOG" 2
 install_app() {
     STEP="installing WireTrack inside the container"
     msg_info "Installing WireTrack (a few minutes)"
-    run pct exec "$CTID" -- bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates"
+    run pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates"
     local verbose=0
     [[ $VERBOSE == yes ]] && verbose=1
     local envfile
@@ -693,7 +703,7 @@ install_app() {
     # Fetched on the host and handed over, like the community scripts do
     local installer
     installer="$(curl -fsSL "$RAW/install/install.sh")"
-    run pct exec "$CTID" -- env WIRETRACK_PORT="$PORT" WIRETRACK_REPO="$REPO" TZ="$TZ" WIRETRACK_VERBOSE="$verbose" \
+    run pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 WIRETRACK_PORT="$PORT" WIRETRACK_REPO="$REPO" TZ="$TZ" WIRETRACK_VERBOSE="$verbose" \
         WT_SETUP=auto WT_ENV_FILE=/root/wt-setup.env bash -c "$installer"
     msg_ok "Installed WireTrack"
     IP="$(pct exec "$CTID" -- hostname -I | awk '{print $1}')"

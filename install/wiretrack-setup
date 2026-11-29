@@ -15,6 +15,8 @@
 #   WT_ADMIN_USER=admin  WT_ADMIN_PASSWORD  WT_ADMIN_EMAIL
 #   WT_BASE_URL=https://wiretrack.example.com  WT_TRUSTED_PROXIES=192.168.1.5
 set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
 ENV_FILE=/etc/wiretrack/wiretrack.env
 CONF=/etc/wiretrack/setup.conf

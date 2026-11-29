@@ -12,6 +12,10 @@
 #              WIRETRACK_REF (newest release), TZ (keep current), WIRETRACK_VERBOSE (0),
 #              WT_SETUP (interactive | auto | skip)
 set -euo pipefail
+# pct exec / cloud-init can start us with a minimal PATH and a locale the guest doesn't have
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+unset LANGUAGE
 
 PORT="${WIRETRACK_PORT:-8000}"
 REPO="${WIRETRACK_REPO:-JustinMarxGit/wiretrack}"
@@ -50,10 +54,6 @@ quiet apt-get update
 quiet apt-get install -y --no-install-recommends \
     ca-certificates curl git sudo python3 python3-venv postgresql postgresql-contrib \
     cifs-utils nfs-common smbclient rclone whiptail procps locales
-# PostgreSQL's initdb wants a UTF-8 locale
-if ! locale -a 2>/dev/null | grep -qi '^c.utf-\?8$'; then
-    quiet localedef -i C -f UTF-8 C.UTF-8 || true
-fi
 ok "System packages"
 
 info "Creating the wiretrack user and folders"
@@ -71,7 +71,7 @@ ok "User and folders"
 
 info "Downloading WireTrack"
 if [[ -z $REF ]]; then
-    REF="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+    REF="$(curl -fsL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null |
         python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)"
     REF="${REF:-main}"  # no release published yet
 fi
@@ -117,6 +117,6 @@ ok "App installed"
 
 case "${WT_SETUP:-interactive}" in
     skip) echo "   Run wiretrack-setup to finish (database, storage, backups, admin account)." ;;
-    auto) wiretrack-setup --auto ;;
-    *) wiretrack-setup ;;
+    auto) /usr/local/bin/wiretrack-setup --auto ;;
+    *) /usr/local/bin/wiretrack-setup ;;
 esac

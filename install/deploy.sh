@@ -2,6 +2,7 @@
 # Puts the checked-out code in /opt/wiretrack into service: Python packages, console tools,
 # systemd units. Run by install.sh and wiretrack-update; safe to run again.
 set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 APP=/opt/wiretrack
 VENV=$APP/.venv
@@ -23,5 +24,24 @@ EOF
 chmod 0755 /usr/local/bin/wiretrack
 
 install -m 0644 "$APP"/install/systemd/*.service "$APP"/install/systemd/*.timer /etc/systemd/system/
+# Some containers can't give services their own mount namespace; then run without the sandbox
+dropin=/etc/systemd/system/wiretrack.service.d/no-sandbox.conf
+if systemd-run --quiet --wait --collect -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+    -p PrivateDevices=yes -p ProtectKernelTunables=yes -p ProtectControlGroups=yes /bin/true 2>/dev/null; then
+    rm -f "$dropin"
+else
+    mkdir -p "$(dirname "$dropin")"
+    cat >"$dropin" <<'EOF'
+# Written by deploy.sh: this container doesn't support systemd's sandboxing
+[Service]
+ProtectSystem=no
+ProtectHome=no
+PrivateTmp=no
+PrivateDevices=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectControlGroups=no
+EOF
+fi
 systemctl daemon-reload
 systemctl enable --quiet wiretrack.service wiretrack-backup.timer
