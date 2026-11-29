@@ -9,6 +9,7 @@ _tmp = tempfile.mkdtemp(prefix="wiretrack-test-")
 os.environ["WIRETRACK_DATA_DIR"] = _tmp
 os.environ["WIRETRACK_SECRET_KEY_FILE"] = os.path.join(_tmp, "missing.key")
 os.environ["WIRETRACK_BASE_URL"] = "https://wt.example.com"
+os.environ["WIRETRACK_MEDIA_DIR"] = os.path.join(_tmp, "media")
 
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
@@ -48,6 +49,10 @@ def clean(database):
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     with db.session() as s:
         bootstrap.seed_roles(s)
+    import shutil
+
+    from wiretrack import config
+    shutil.rmtree(config.MEDIA_DIR, ignore_errors=True)
     auth_routes.login_limiter.reset()
     oidc._discovery.clear()
     oidc._jwks.clear()

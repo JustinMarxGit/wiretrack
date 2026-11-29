@@ -1,9 +1,24 @@
 """Database tables. Every change here needs an Alembic migration (server/alembic/versions)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Sequence,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -197,3 +212,109 @@ class AuditEntry(Base):
     ip: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     device: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     details: Mapped[dict] = mapped_column(nullable=False, default=dict)
+
+
+# Work: sites, tickets, notes, media ------------------------------------------------------------
+#
+# Every row the phone keeps a copy of carries `rev`, a number from one shared sequence that a
+# trigger bumps on every insert and update. The app asks for "everything changed since rev N".
+
+SYNC_REV = Sequence("sync_rev", metadata=Base.metadata)
+
+
+def _rev() -> Mapped[int]:
+    return mapped_column(BigInteger, SYNC_REV, server_default=SYNC_REV.next_value(), nullable=False, index=True)
+
+
+class Site(Base):
+    """A work location. Tickets and installed items belong to one."""
+    __tablename__ = "sites"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    address: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    customer_name: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    customer_phone: Mapped[str] = mapped_column(String(50), default="", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    radius_m: Mapped[int] = mapped_column(Integer, default=100, nullable=False)  # "on site" within this distance
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class TicketCounter(Base):
+    """Last ticket number used per day: 20261129-1, 20261129-2, …"""
+    __tablename__ = "ticket_counters"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    last: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+    __table_args__ = (UniqueConstraint("day", "seq"),)
+    id: Mapped[uuid.UUID] = _uuid()
+    number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="open", nullable=False, index=True)
+    priority: Mapped[str] = mapped_column(String(10), default="normal", nullable=False)  # low/normal/high/urgent
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    due_date: Mapped[date | None] = mapped_column(Date)
+    tags: Mapped[list] = mapped_column(nullable=False, default=list)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rev: Mapped[int] = _rev()
+
+
+class Note(Base):
+    __tablename__ = "notes"
+    id: Mapped[uuid.UUID] = _uuid()
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False,
+                                                 index=True)
+    author_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    # internal: only WireTrack users see it; external: meant for the customer (not used yet)
+    visibility: Mapped[str] = mapped_column(String(10), default="internal", nullable=False)
+    created_at: Mapped[datetime] = _now()
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rev: Mapped[int] = _rev()
+
+
+class Media(Base):
+    """A photo or video. Files live in WIRETRACK_MEDIA_DIR (often the NAS); only the path is stored."""
+    __tablename__ = "media"
+    id: Mapped[uuid.UUID] = _uuid()
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)  # photo, video
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    path: Mapped[str] = mapped_column(String(300), nullable=False)
+    thumb_path: Mapped[str | None] = mapped_column(String(300))
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    caption: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class Tombstone(Base):
+    """A deleted row, so phones learn about the deletion at their next sync."""
+    __tablename__ = "tombstones"
+    rev: Mapped[int] = _rev()
+    table: Mapped[str] = mapped_column(String(40), primary_key=True)
+    row_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    deleted_at: Mapped[datetime] = _now()
