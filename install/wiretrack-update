@@ -46,25 +46,42 @@ done
 
 current="v$(cat "$APP/VERSION")"
 current_ref="$(git -C "$APP" describe --tags --always 2>/dev/null || echo unknown)"
+# Prints the newest release tag; nothing if none is published (GitHub answers 404) or it can't be reached
 latest_release() {
-    curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/releases/latest" |
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+    curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null |
+        python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true
 }
-if [[ -n $branch ]]; then
-    want="$branch"
-elif [[ -n $target ]]; then
-    want="$target"
-else
-    want="$(latest_release)" || die "Couldn't read the latest release from GitHub ($REPO). Check the network, or use --branch main."
+if [[ -z $branch && -z $target ]]; then
+    want="$(latest_release)"
+    if [[ -z $want ]]; then
+        # No release to go by: a checkout that follows a branch (installed before the first release) keeps following it
+        branch="$(git -C "$APP" symbolic-ref --short -q HEAD || true)"
+        [[ -n $branch ]] || die "Couldn't read the latest release from GitHub ($REPO). Check the network, or use --branch main."
+        info "No release found on GitHub; following branch $branch"
+    fi
 fi
+[[ -n $branch ]] && want="$branch"
+[[ -n $target ]] && want="$target"
 
-if [[ -z $branch && $want == "$current" ]]; then
-    ok "WireTrack $current is the newest release."
-    exit 0
-fi
-if [[ $check_only -eq 1 ]]; then
-    echo "Update available: $current → $want"
-    exit 10
+if [[ -n $branch ]]; then
+    git -C "$APP" fetch --quiet origin "$branch" || die "Couldn't reach GitHub ($REPO)."
+    if [[ $(git -C "$APP" rev-parse HEAD) == "$(git -C "$APP" rev-parse "origin/$branch")" ]]; then
+        ok "WireTrack is up to date with $branch ($current_ref)."
+        exit 0
+    fi
+    if [[ $check_only -eq 1 ]]; then
+        echo "Update available on $branch: $(git -C "$APP" log --oneline HEAD.."origin/$branch" | wc -l) new change(s)"
+        exit 10
+    fi
+else
+    if [[ $want == "$current" ]]; then
+        ok "WireTrack $current is the newest release."
+        exit 0
+    fi
+    if [[ $check_only -eq 1 ]]; then
+        echo "Update available: $current → $want"
+        exit 10
+    fi
 fi
 
 echo "WireTrack: $current ($current_ref) → $want"

@@ -5,6 +5,19 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.1.1",
+        "title": "Smoother install",
+        "items": [
+            "Setting up storage on a NAS only needs its address and a login: pick a share from the list and "
+            "WireTrack makes its own folders there.",
+            "A wrong NAS login or share name is caught before anything is created, and a NAS that can't be "
+            "reached never stops the install (it can be fixed later in wiretrack-setup).",
+            "Opening the server's address in a browser shows whether it's running and set up.",
+            "wiretrack-update copes with servers installed before the first release.",
+            "Fixed installing inside Proxmox containers (paths, language settings, backup settings).",
+        ],
+    },
+    {
         "version": "0.1.0",
         "title": "The foundation",
         "items": [
