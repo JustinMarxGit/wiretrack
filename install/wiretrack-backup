@@ -17,12 +17,16 @@ set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
-conf_get() { grep -m1 "^$1=" "$CONF" 2>/dev/null | cut -d= -f2- || true; }
+conf_get() { # conf_get KEY [DEFAULT]
+    local v
+    v="$(grep -m1 "^$1=" "$CONF" 2>/dev/null | cut -d= -f2- || true)"
+    printf '%s' "${v:-${2:-}}"
+}
 
 KIND="$(conf_get BACKUP)"
 DIR="${WIRETRACK_BACKUP_DIR:-/var/lib/wiretrack/backups}"
-KEEP_DAYS="$(conf_get BACKUP_KEEP_DAYS)"; KEEP_DAYS="${KEEP_DAYS:-14}"
-KEEP_WEEKS="$(conf_get BACKUP_KEEP_WEEKS)"; KEEP_WEEKS="${KEEP_WEEKS:-8}"
+KEEP_DAYS="$(conf_get BACKUP_KEEP_DAYS 14)"
+KEEP_WEEKS="$(conf_get BACKUP_KEEP_WEEKS 8)"
 RCLONE=(rclone --config /etc/wiretrack/creds/rclone.conf)
 REMOTE="wiretrack:$(conf_get BACKUP_S3_BUCKET)/wiretrack"
 QUIET=0

@@ -46,11 +46,15 @@ kv_set() {
     cat "$tmp" >"$file"
     rm -f "$tmp"
 }
-kv_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true; }
+kv_get() { # kv_get file KEY [DEFAULT]
+    local v
+    v="$(grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true)"
+    printf '%s' "${v:-${3:-}}"
+}
 env_set() { kv_set "$ENV_FILE" "$1" "$2"; chown root:wiretrack "$ENV_FILE"; chmod 0640 "$ENV_FILE"; }
 env_get() { kv_get "$ENV_FILE" "$1"; }
 conf_set() { kv_set "$CONF" "$1" "$2"; }
-conf_get() { kv_get "$CONF" "$1"; }
+conf_get() { kv_get "$CONF" "$1" "${2:-}"; }
 
 # whiptail helpers ---------------------------------------------------------------------------------
 
@@ -249,7 +253,7 @@ storage_menu() {
     local items=(smb "Samba / Windows share (NAS)" nfs "NFS export" path "A folder that's already mounted"
         local "This machine's disk")
     [[ $kind == backup ]] && items+=(s3 "S3-compatible bucket (MinIO, Backblaze B2, Wasabi…)" none "No backups (not recommended)")
-    choice="$(pick "Where do $label go?" "Where should WireTrack keep $label?" "$(conf_get "${kind^^}" || echo smb)" "${items[@]}")" || return 1
+    choice="$(pick "Where do $label go?" "Where should WireTrack keep $label?" "$(conf_get "${kind^^}" smb)" "${items[@]}")" || return 1
     case $choice in
         smb)
             local src user pass domain
@@ -330,8 +334,8 @@ backup_menu() {
     storage_menu backup || return 1
     [[ $(conf_get BACKUP) == none ]] && return 0
     local days weeks key=no
-    days="$(ask "Backups" "Keep a backup of every day for how many days?" "$(conf_get BACKUP_KEEP_DAYS || true)")" || return 1
-    weeks="$(ask "Backups" "And one per week for how many weeks?" "$(conf_get BACKUP_KEEP_WEEKS || true)")" || return 1
+    days="$(ask "Backups" "Keep a backup of every day for how many days?" "$(conf_get BACKUP_KEEP_DAYS 14)")" || return 1
+    weeks="$(ask "Backups" "And one per week for how many weeks?" "$(conf_get BACKUP_KEEP_WEEKS 8)")" || return 1
     if yesno "Backups" "Also back up the encryption key (/etc/wiretrack/secret.key)?\n\nYes: a restore brings everything back, including two-step sign-in and SSO secrets.\nNo: safer if the backup location is shared, but after a restore everyone sets up two-step sign-in again and SSO client secrets are entered again."; then
         key=yes
     fi
@@ -419,9 +423,9 @@ backup_keep_note() {
 summary() {
     cat <<EOF
 Version:         $(cat /opt/wiretrack/VERSION)
-Database:        $(conf_get DB || echo "not set up")
-Photos/videos:   $(conf_get MEDIA_SOURCE || echo "not set up")
-Backups:         $(conf_get BACKUP_SOURCE || echo "not set up")$(backup_keep_note)
+Database:        $(conf_get DB "not set up")
+Photos/videos:   $(conf_get MEDIA_SOURCE "not set up")
+Backups:         $(conf_get BACKUP_SOURCE "not set up")$(backup_keep_note)
 Public address:  $(env_get WIRETRACK_BASE_URL)
 $(wiretrack status 2>/dev/null | grep -E 'Global admin|Password sign-in' || true)
 EOF
@@ -437,7 +441,7 @@ auto() {
         set +a
         shred -u "$WT_ENV_FILE" 2>/dev/null || rm -f "$WT_ENV_FILE"
     fi
-    case "${WT_DB:-$(conf_get DB || true)}" in
+    case "${WT_DB:-$(conf_get DB)}" in
         external) db_external "${WT_DB_URL:?WT_DB_URL is needed for an external database}" ;;
         *) db_local ;;
     esac
@@ -446,8 +450,8 @@ auto() {
     storage_auto media
     [[ -n $(conf_get BACKUP) || -n ${WT_BACKUP:-} ]] || WT_BACKUP=local
     storage_auto backup
-    backup_rules "${WT_BACKUP_KEEP_DAYS:-$(conf_get BACKUP_KEEP_DAYS || echo 14)}" \
-        "${WT_BACKUP_KEEP_WEEKS:-$(conf_get BACKUP_KEEP_WEEKS || echo 8)}" "${WT_BACKUP_KEY:-$(conf_get BACKUP_KEY || echo yes)}"
+    backup_rules "${WT_BACKUP_KEEP_DAYS:-$(conf_get BACKUP_KEEP_DAYS 14)}" \
+        "${WT_BACKUP_KEEP_WEEKS:-$(conf_get BACKUP_KEEP_WEEKS 8)}" "${WT_BACKUP_KEY:-$(conf_get BACKUP_KEY yes)}"
     [[ -z ${WT_BASE_URL:-} ]] || address "$WT_BASE_URL" "${WT_TRUSTED_PROXIES:-127.0.0.1}"
     if ! has_admin; then
         [[ -n ${WT_ADMIN_PASSWORD:-} ]] || die "WT_ADMIN_PASSWORD is needed to create the admin account."
@@ -489,7 +493,7 @@ menu() {
             admin) admin_menu || true ;;
             database)
                 local db
-                db="$(pick "Database" "WireTrack's database:" "$(conf_get DB || echo local)" local "PostgreSQL on this machine (recommended)" \
+                db="$(pick "Database" "WireTrack's database:" "$(conf_get DB local)" local "PostgreSQL on this machine (recommended)" \
                     external "An existing PostgreSQL server")" || continue
                 if [[ $db == external ]]; then
                     local url

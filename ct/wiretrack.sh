@@ -18,6 +18,9 @@
 #
 #   e.g.  TYPE=vm CTID=120 NET=192.168.1.50/24 GATE=192.168.1.1 bash -c "$(curl -fsSL …/ct/wiretrack.sh)"
 set -Eeuo pipefail
+# pct exec passes the host's locale on; C.UTF-8 exists everywhere (en_US.UTF-8 may not in the guest)
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+unset LANGUAGE
 
 REPO="${WIRETRACK_REPO:-JustinMarxGit/wiretrack}"
 RAW="https://raw.githubusercontent.com/$REPO/main"
