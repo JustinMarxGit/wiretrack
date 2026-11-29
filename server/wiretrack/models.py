@@ -294,6 +294,7 @@ class Media(Base):
     id: Mapped[uuid.UUID] = _uuid()
     ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
     site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(10), nullable=False)  # photo, video
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -318,3 +319,95 @@ class Tombstone(Base):
     table: Mapped[str] = mapped_column(String(40), primary_key=True)
     row_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     deleted_at: Mapped[datetime] = _now()
+
+
+# Inventory ---------------------------------------------------------------------------------------
+
+class Category(Base):
+    """A kind of item (Solar › Inverters). Its fields are extra details every item in it gets."""
+    __tablename__ = "categories"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), index=True)
+    # [{"key": "kw", "label": "Power (kW)", "type": "number|text|choice|yes_no|date", "options": [...]}]
+    fields: Mapped[list] = mapped_column(nullable=False, default=list)
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class StockPlace(Base):
+    """Where stock waits to be used: a warehouse, a van, a shelf."""
+    __tablename__ = "stock_places"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), default="store", nullable=False)  # store, vehicle, other
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class Item(Base):
+    """One inventory entry: a single device (often with a serial) or a quantity of stock (100 m of cable).
+
+    Where it is: in stock at a stock place, allocated to a ticket, or installed at a site.
+    Using part of a quantity splits it: the used part becomes its own entry (parent_id points back).
+    """
+    __tablename__ = "items"
+    __table_args__ = (Index("items_serial_unique", "serial", unique=True, postgresql_where=text("serial IS NOT NULL")),)
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), index=True)
+    manufacturer: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    part_number: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    serial: Mapped[str | None] = mapped_column(String(100))
+    quantity: Mapped[float] = mapped_column(Float, default=1, nullable=False)
+    unit: Mapped[str] = mapped_column(String(20), default="pcs", nullable=False)
+    # in_stock, allocated, installed, removed, faulty, returned
+    status: Mapped[str] = mapped_column(String(20), default="in_stock", nullable=False, index=True)
+    stock_place_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("stock_places.id", ondelete="SET NULL"),
+                                                             index=True)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), index=True)
+    install_location: Mapped[str] = mapped_column(String(200), default="", nullable=False)  # "DB2, circuit 14"
+    installed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    low_stock: Mapped[float | None] = mapped_column(Float)  # warn when in stock at or below this
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    fields: Mapped[dict] = mapped_column(nullable=False, default=dict)  # values for the category's fields
+    tags: Mapped[list] = mapped_column(nullable=False, default=list)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("items.id", ondelete="SET NULL"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class ItemEvent(Base):
+    """An item's history: what happened to it, by whom, when."""
+    __tablename__ = "item_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True)
+    at: Mapped[datetime] = _now()
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    actor_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    details: Mapped[dict] = mapped_column(nullable=False, default=dict)
+
+
+class ItemConfig(Base):
+    """A device configuration: typed text or an uploaded file. Each save is a new version."""
+    __tablename__ = "item_configs"
+    id: Mapped[uuid.UUID] = _uuid()
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)  # "Inverter settings", "Router backup"
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)  # text, file
+    body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    filename: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    path: Mapped[str | None] = mapped_column(String(300))
+    content_type: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    note: Mapped[str] = mapped_column(String(300), default="", nullable=False)  # what changed
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()

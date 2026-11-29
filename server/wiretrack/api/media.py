@@ -127,18 +127,10 @@ def remove_files(items) -> None:
                     pass
 
 
-@router.post("/tickets/{ticket_id}/media", status_code=201)
-def upload(ticket_id: uuid.UUID, c: requires("tickets.edit"), request: Request, s: DB,
-           file: UploadFile = File(...), thumb: UploadFile | None = File(default=None),
-           id: uuid.UUID | None = Form(default=None), caption: str = Form(default=""),
-           taken_at: datetime | None = Form(default=None), latitude: float | None = Form(default=None),
-           longitude: float | None = Form(default=None), duration_ms: int | None = Form(default=None)):
-    t = _ticket(s, c, ticket_id)
-    if id and (existing := s.get(Media, id)):
-        return media_json(existing)  # the phone retried an upload that already arrived
+def store(c, folder: Path, file: UploadFile, thumb: UploadFile | None, media_id: uuid.UUID, **owner) -> Media:
+    """Saves a photo or video under MEDIA_DIR/folder and returns its (unsaved) Media row."""
     root = check_storage()
-    media_id = id or uuid.uuid4()
-    staging = root / "tickets" / t.number / f"{media_id}.upload"
+    staging = root / folder / f"{media_id}.upload"
     size, head = _save(file, staging, MAX_BYTES)
     kind_type = sniff(head)
     if kind_type is None:
@@ -146,7 +138,7 @@ def upload(ticket_id: uuid.UUID, c: requires("tickets.edit"), request: Request, 
         raise bad_request("Only photos (JPEG, PNG, WebP, HEIC) and videos (MP4, MOV, WebM) can be added.",
                           "unsupported_type")
     kind, ctype, ext = kind_type
-    rel = Path("tickets") / t.number / f"{media_id}.{ext}"
+    rel = folder / f"{media_id}.{ext}"
     os.replace(staging, root / rel)
 
     # The phone sends a thumbnail (the only way to get one for a video); photos get one made here otherwise
@@ -161,31 +153,47 @@ def upload(ticket_id: uuid.UUID, c: requires("tickets.edit"), request: Request, 
             width, height = _image_size(root / rel)
         else:
             width, height = _make_thumb(root / rel, root / thumb_rel)
-    m = Media(ticket_id=t.id, kind=kind, content_type=ctype, size=size, path=str(rel),
+    m = Media(kind=kind, content_type=ctype, size=size, path=str(rel),
               thumb_path=str(thumb_rel) if (root / thumb_rel).exists() else None, width=width, height=height,
-              duration_ms=duration_ms if kind == "video" else None, caption=caption[:2000], taken_at=taken_at,
-              latitude=latitude, longitude=longitude, uploaded_by=c.user.id)
+              uploaded_by=c.user.id, **owner)
     m.id = media_id
+    return m
+
+
+@router.post("/tickets/{ticket_id}/media", status_code=201)
+def upload(ticket_id: uuid.UUID, c: requires("tickets.edit"), request: Request, s: DB,
+           file: UploadFile = File(...), thumb: UploadFile | None = File(default=None),
+           id: uuid.UUID | None = Form(default=None), caption: str = Form(default=""),
+           taken_at: datetime | None = Form(default=None), latitude: float | None = Form(default=None),
+           longitude: float | None = Form(default=None), duration_ms: int | None = Form(default=None)):
+    t = _ticket(s, c, ticket_id)
+    if id and (existing := s.get(Media, id)):
+        return media_json(existing)  # the phone retried an upload that already arrived
+    m = store(c, Path("tickets") / t.number, file, thumb, id or uuid.uuid4(), ticket_id=t.id)
+    m.duration_ms = duration_ms if m.kind == "video" else None
+    m.caption, m.taken_at, m.latitude, m.longitude = caption[:2000], taken_at, latitude, longitude
     s.add(m)
     t.updated_at = now()
     s.flush()
     s.refresh(m)
     audit.record(s, "media_added", actor=c.user, ip=client_ip(request), target_type="ticket", target_id=t.id,
-                 number=t.number, kind=kind, size=size)
+                 number=t.number, kind=m.kind, size=m.size)
     return media_json(m)
 
 
 def _media(s, c, media_id: uuid.UUID) -> Media:
     m = s.get(Media, media_id)
-    if m is None or m.ticket_id is None:
+    if m is None or (m.ticket_id is None and m.item_id is None):
         raise not_found("That photo or video")
-    _ticket(s, c, m.ticket_id)  # same visibility as its ticket
+    if m.ticket_id is not None:
+        _ticket(s, c, m.ticket_id)  # same visibility as its ticket
+    elif not c.has("inventory.view"):
+        raise not_found("That photo or video")
     return m
 
 
 @router.get("/media/{media_id}/file")
 def media_file(media_id: uuid.UUID, c: CurrentCaller, s: DB):
-    c.need("tickets.view")
     m = _media(s, c, media_id)
     path = media_root() / m.path
     if not path.is_file():
@@ -195,7 +203,6 @@ def media_file(media_id: uuid.UUID, c: CurrentCaller, s: DB):
 
 @router.get("/media/{media_id}/thumb")
 def media_thumb(media_id: uuid.UUID, c: CurrentCaller, s: DB):
-    c.need("tickets.view")
     m = _media(s, c, media_id)
     if not m.thumb_path or not (media_root() / m.thumb_path).is_file():
         raise not_found("A thumbnail")
@@ -204,9 +211,10 @@ def media_thumb(media_id: uuid.UUID, c: CurrentCaller, s: DB):
 
 
 @router.delete("/media/{media_id}")
-def delete_media(media_id: uuid.UUID, c: requires("tickets.edit"), request: Request, s: DB):
+def delete_media(media_id: uuid.UUID, c: CurrentCaller, request: Request, s: DB):
     m = _media(s, c, media_id)
-    if m.uploaded_by != c.user.id and not c.has("tickets.delete"):
+    c.need("tickets.edit" if m.ticket_id else "inventory.edit")
+    if m.uploaded_by != c.user.id and not c.has("tickets.delete" if m.ticket_id else "inventory.delete"):
         raise forbidden("You can only remove photos and videos you added.")
     tombstone(s, "media", m.id)
     audit.record(s, "media_deleted", actor=c.user, ip=client_ip(request), target_type="ticket",
