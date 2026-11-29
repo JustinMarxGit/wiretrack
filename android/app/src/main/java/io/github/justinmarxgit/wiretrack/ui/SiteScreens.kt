@@ -40,7 +40,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -148,7 +151,8 @@ suspend fun currentLocation(context: Context): Location? {
 }
 
 @Composable
-fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
+fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit,
+               onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loaded by remember { mutableStateOf(id == null) }
@@ -166,6 +170,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> 
     var looking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var savedNote by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
 
     LaunchedEffect(id) {
         if (id == null) return@LaunchedEffect
@@ -269,6 +274,56 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, open: (Sub) -> 
             SecondButton("New ticket at this site", {
                 open(Sub.NewTicket(Site(id, name, address)))
             })
+            if (canDelete && loaded) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                TextButton(onClick = { deleting = true }) { Text("Delete site", color = MaterialTheme.colorScheme.error) }
+            }
         }
     }
+    if (deleting && id != null) DeleteSiteDialog(app, id, name, onDismiss = { deleting = false }, onDeleted = onBack)
+}
+
+/** Deleting a site needs its name typed again. Tickets, time and installed parts stay, without the site. */
+@Composable
+private fun DeleteSiteDialog(app: WireTrackApp, id: String, name: String, onDismiss: () -> Unit, onDeleted: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var usage by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.SiteUsage?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(id) { usage = runCatching { app.api.siteUsage(id) }.getOrNull() }
+    val matches = typed.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").equals(
+        name.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "), ignoreCase = true)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete $name?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("The site is removed for everyone, with its own photos and visits. This can't be undone.")
+                usage?.let { u ->
+                    val kept = listOfNotNull(
+                        u.tickets.takeIf { it > 0 }?.let { "$it ticket${if (it == 1) "" else "s"}" },
+                        u.items.takeIf { it > 0 }?.let { "$it part${if (it == 1) "" else "s"} installed here" },
+                        u.timeEntries.takeIf { it > 0 }?.let { "$it time entr${if (it == 1) "y" else "ies"}" })
+                    if (kept.isNotEmpty()) NoteBox("${kept.joinToString(", ")} stay, but no longer belong to a site. " +
+                        "If the site may come back, edit it instead.")
+                    if (u.photos > 0) Muted("${u.photos} photo${if (u.photos == 1) "" else "s"} of the site will be deleted.")
+                }
+                Text("Type the site's name to confirm:", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(typed, { typed = it; error = null }, singleLine = true, placeholder = { Text(name) },
+                    modifier = Modifier.fillMaxWidth())
+                ErrorBox(error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = matches && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { app.api.deleteSite(id, typed.trim()); onDeleted() }
+                    catch (e: Exception) { error = e.friendly() } finally { busy = false }
+                }
+            }) { Text("Delete", color = if (matches) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

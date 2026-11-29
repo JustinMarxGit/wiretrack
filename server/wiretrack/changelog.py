@@ -5,6 +5,17 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.5.1",
+        "title": "Admins can delete sites",
+        "items": [
+            "Delete site at the bottom of a site's page (admins, or roles with \"Delete work locations\"). Type the "
+            "site's name to confirm, so it can't happen by accident.",
+            "Before you confirm, it says what's linked: tickets, time and installed parts stay, but no longer belong "
+            "to a site. The site's own photos and visits are removed, and installed parts note the site in their "
+            "history.",
+        ],
+    },
+    {
         "version": "0.5.0",
         "title": "Time, time on site, offline, your own look",
         "items": [

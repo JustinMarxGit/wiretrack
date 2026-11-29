@@ -1,0 +1,1 @@
+• Admins can delete sites (type the name to confirm); tickets, time and installed parts are kept

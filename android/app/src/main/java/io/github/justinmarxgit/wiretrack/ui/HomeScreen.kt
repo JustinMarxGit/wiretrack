@@ -141,7 +141,8 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.NewTicket -> return NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
             stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
         })
-        is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) },
+        is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true,
+            canDelete = me?.can("sites.delete") == true, open = { stack.add(it) },
             onBack = back)
         is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
         Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)

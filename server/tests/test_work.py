@@ -127,9 +127,28 @@ def test_sites(client, boss):
                                                                 "latitude": -26.2, "longitude": 28.04})
     assert r.json()["radius_m"] == 200
     _ticket(client, boss, site_id=s["id"])
-    assert client.delete(f"/api/sites/{s['id']}", headers=boss).status_code == 409
     viewer = make_user(client, boss, "val", role="Viewer")
     assert client.post("/api/sites", headers=viewer, json={"name": "x"}).status_code == 403
+
+
+def test_deleting_a_site(client, boss):
+    s = _site(client, boss)
+    t = _ticket(client, boss, site_id=s["id"])
+    item = client.post("/api/items", headers=boss, json={"name": "Board"}).json()
+    r = client.post(f"/api/items/{item['id']}/action", headers=boss, json={"action": "install", "site_id": s["id"]})
+    assert r.status_code == 200, r.text
+    tech = make_user(client, boss, "sam")
+    assert client.delete(f"/api/sites/{s['id']}?confirm=Smith House", headers=tech).status_code == 403  # admins only
+    assert client.get(f"/api/sites/{s['id']}/usage", headers=boss).json() == {
+        "tickets": 1, "items": 1, "time_entries": 0, "photos": 0}
+    wrong = client.delete(f"/api/sites/{s['id']}?confirm=Smith", headers=boss)
+    assert wrong.status_code == 400 and wrong.json()["error"] == "confirm_name"
+    assert client.delete(f"/api/sites/{s['id']}?confirm=smith  house", headers=boss).json()["ok"]
+    assert client.get(f"/api/sites/{s['id']}", headers=boss).status_code == 404
+    # The ticket and the item stay, without a site; the item remembers where it was
+    assert client.get(f"/api/tickets/{t['id']}", headers=boss).json()["site"] is None
+    detail = client.get(f"/api/items/{item['id']}", headers=boss).json()
+    assert any(h["action"] == "site_deleted" and h["details"]["site"] == "Smith House" for h in detail["history"])
 
 
 def _jpeg(w=1200, h=800) -> bytes:

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import audit, config, settings
 from ..auth import Caller, CurrentCaller, client_ip, now, requires
 from ..db import DB
-from ..errors import bad_request, conflict, forbidden, not_found
+from ..errors import bad_request, forbidden, not_found
 from ..models import Media, Note, Site, Ticket, Tombstone, User
 
 router = APIRouter(prefix="/api")
@@ -161,16 +161,48 @@ def update_site(site_id: uuid.UUID, body: SiteBody, c: requires("sites.edit"), s
     return site_json(site)
 
 
+def _site_usage(s: Session, site_id: uuid.UUID) -> dict:
+    from ..models import Item, TimeEntry
+
+    def count(model, *where):
+        return s.scalar(select(func.count()).select_from(model).where(*where)) or 0
+    return {"tickets": count(Ticket, Ticket.site_id == site_id), "items": count(Item, Item.site_id == site_id),
+            "time_entries": count(TimeEntry, TimeEntry.site_id == site_id),
+            "photos": count(Media, Media.site_id == site_id)}
+
+
+@router.get("/sites/{site_id}/usage")
+def site_usage(site_id: uuid.UUID, c: requires("sites.delete"), s: DB):
+    """What deleting a site touches, so the app can say so before anyone confirms."""
+    return _site_usage(s, _site(s, site_id).id)
+
+
 @router.delete("/sites/{site_id}")
-def delete_site(site_id: uuid.UUID, c: requires("sites.delete"), request: Request, s: DB):
+def delete_site(site_id: uuid.UUID, c: requires("sites.delete"), request: Request, s: DB, confirm: str = ""):
+    """Deleting needs the site's name typed again (?confirm=Smith House), so a slip can't do it.
+
+    Tickets, time entries and installed items stay, without a site; the site's own photos and visits go.
+    """
+    from ..models import Item, ItemEvent
+    from .media import remove_files
     site = _site(s, site_id)
-    if s.scalar(select(func.count()).select_from(Ticket).where(Ticket.site_id == site.id)):
-        raise conflict("Tickets belong to this site. Archive it instead, so their history stays.")
+    if " ".join(confirm.split()).lower() != " ".join(site.name.split()).lower():
+        raise bad_request(f"Type the site's name ({site.name}) to delete it.", "confirm_name")
+    usage = _site_usage(s, site.id)
+    # Items installed there keep a line in their history saying where they were
+    for item in s.scalars(select(Item).where(Item.site_id == site.id)):
+        s.add(ItemEvent(item_id=item.id, actor_id=c.user.id, actor_name=c.user.display_name or c.user.username,
+                        action="site_deleted", details={"site": site.name}))
+    media = s.scalars(select(Media).where(Media.site_id == site.id)).all()
+    for m in media:
+        tombstone(s, "media", m.id)
     audit.record(s, "site_deleted", actor=c.user, ip=client_ip(request), target_type="site", target_id=site.id,
-                 name=site.name)
+                 name=site.name, **usage)
     tombstone(s, "sites", site.id)
     s.delete(site)
-    return {"ok": True}
+    s.flush()
+    remove_files(media)
+    return {"ok": True, **usage}
 
 
 # Tickets ---------------------------------------------------------------------------------------

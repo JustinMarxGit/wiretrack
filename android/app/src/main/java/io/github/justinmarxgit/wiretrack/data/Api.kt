@@ -296,6 +296,9 @@ class Api(private val session: Session, val offline: Offline? = null) {
         if (q.isBlank()) "" else "?q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
     suspend fun createSite(body: JsonObject) = send<Site>("POST", "/api/sites", body)
     suspend fun updateSite(id: String, body: JsonObject) = send<Site>("PUT", "/api/sites/$id", body)
+    suspend fun siteUsage(id: String) = get<SiteUsage>("/api/sites/$id/usage")
+    suspend fun deleteSite(id: String, name: String) =
+        call("DELETE", "/api/sites/$id?confirm=" + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20"))
 
     suspend fun serverUpdate(refresh: Boolean = false) = get<ServerUpdate>("/api/system/update" + if (refresh) "?refresh=true" else "")
     suspend fun startServerUpdate() = call("POST", "/api/system/update")

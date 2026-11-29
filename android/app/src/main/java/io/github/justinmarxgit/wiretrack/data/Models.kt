@@ -405,3 +405,7 @@ data class Visit(val id: String, @SerialName("site_id") val siteId: String, val 
 data class PrefsResponse(val prefs: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
                          @SerialName("default_look") val defaultLook: kotlinx.serialization.json.JsonObject =
                              kotlinx.serialization.json.JsonObject(emptyMap()))
+
+@Serializable
+data class SiteUsage(val tickets: Int = 0, val items: Int = 0, @SerialName("time_entries") val timeEntries: Int = 0,
+                     val photos: Int = 0)
