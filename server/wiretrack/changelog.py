@@ -5,6 +5,22 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.3.0",
+        "title": "The inventory",
+        "items": [
+            "One big inventory for parts and devices: optional serial numbers, quantities with any unit, "
+            "manufacturer, model, part number, notes, tags and photos.",
+            "Categories you make on the spot (Solar › Inverters), each with its own extra details such as power "
+            "or phase.",
+            "Stock places (warehouse, vans), and for every item: in stock, on a ticket, or installed at a site and "
+            "exactly where. Using part of a roll splits it, so the rest stays in stock.",
+            "Parts on tickets: Add part picks from stock right on the ticket.",
+            "Device configurations as text or files, with every version kept.",
+            "Search and filter by name, serial, part number, category, status, stock place, site, ticket number, "
+            "tags and low stock.",
+        ],
+    },
+    {
         "version": "0.2.3",
         "title": "Map of your sites, videos play in the app",
         "items": [

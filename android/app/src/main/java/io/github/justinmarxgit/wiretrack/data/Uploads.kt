@@ -32,7 +32,10 @@ import java.util.UUID
 class Uploads(private val context: Context, private val api: Api) {
     data class Item(
         val id: String,
+        /** The ticket or inventory item it belongs to (screens show their own uploads) */
         val ticketId: String,
+        /** Where it's sent: /api/tickets/{id}/media or /api/items/{id}/media */
+        val target: String,
         val uri: Uri,
         val video: Boolean,
         val progress: Float = 0f,
@@ -49,8 +52,12 @@ class Uploads(private val context: Context, private val api: Api) {
     private val _finished = MutableStateFlow(0)
     val finished: StateFlow<Int> = _finished.asStateFlow()
 
-    fun add(ticketId: String, uri: Uri, video: Boolean) {
-        val item = Item(UUID.randomUUID().toString(), ticketId, uri, video)
+    fun add(ticketId: String, uri: Uri, video: Boolean) = add(ticketId, "/api/tickets/$ticketId/media", uri, video)
+
+    fun addToItem(itemId: String, uri: Uri, video: Boolean) = add(itemId, "/api/items/$itemId/media", uri, video)
+
+    private fun add(ownerId: String, target: String, uri: Uri, video: Boolean) {
+        val item = Item(UUID.randomUUID().toString(), ownerId, target, uri, video)
         _items.update { it + item }
         run(item)
     }
@@ -82,7 +89,7 @@ class Uploads(private val context: Context, private val api: Api) {
                     shrinkPhoto(item.uri, main, thumb, fields)
                     type = "image/jpeg"
                 }
-                api.uploadMedia(item.ticketId, item.id, main, type, thumb.takeIf { it.exists() }, fields) { p ->
+                api.uploadMedia(item.target, item.id, main, type, thumb.takeIf { it.exists() }, fields) { p ->
                     set(item.id) { it.copy(progress = p) }
                 }
                 set(item.id) { it.copy(done = true, progress = 1f) }

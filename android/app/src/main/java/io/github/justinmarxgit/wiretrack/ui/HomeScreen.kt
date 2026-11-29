@@ -67,6 +67,9 @@ sealed interface Sub {
     data object AppUpdate : Sub
     data object Server : Sub
     data class SharedPlace(val text: String) : Sub
+    data class Item(val id: String) : Sub
+    data class EditItem(val id: String?) : Sub
+    data class Config(val itemId: String, val name: String) : Sub
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -113,6 +116,13 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
         Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)
         Sub.Server -> return ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
+        is Sub.Item -> return ItemScreen(app, top.id, canEdit = me?.can("inventory.edit") == true,
+            canDelete = me?.can("inventory.delete") == true, open = { stack.add(it) }, onBack = back)
+        is Sub.EditItem -> return ItemEditScreen(app, top.id, onBack = back, onSaved = { saved ->
+            stack.removeLastOrNull()
+            if (top.id == null) stack.add(Sub.Item(saved))
+        })
+        is Sub.Config -> return ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
         is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
             onBack = back)
         null -> {}
@@ -132,6 +142,7 @@ fun HomeScreen(app: WireTrackApp) {
             when (tab) {
                 Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
                 Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
+                Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true, open = { stack.add(it) })
                 Tab.Sites -> SitesTab(app, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) })
                 else -> ComingSoon(tab)
             }
@@ -142,8 +153,7 @@ fun HomeScreen(app: WireTrackApp) {
 @Composable
 private fun ComingSoon(tab: Tab) {
     val text = when (tab) {
-        Tab.Tickets, Tab.Sites, Tab.More -> ""
-        Tab.Inventory -> "The inventory, with installed-where tracking and checklists, is on its way."
+        Tab.Tickets, Tab.Sites, Tab.More, Tab.Inventory -> ""
         Tab.Time -> "Time on site and time entries are on their way."
     }
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,

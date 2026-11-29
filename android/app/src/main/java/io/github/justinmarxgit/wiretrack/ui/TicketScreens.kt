@@ -337,7 +337,7 @@ fun SitePicker(app: WireTrackApp, onPick: (Site?) -> Unit, onDismiss: () -> Unit
 
 // One ticket ----------------------------------------------------------------------------------------
 
-private fun cameraUri(context: Context, ext: String): Uri {
+internal fun cameraUri(context: Context, ext: String): Uri {
     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
     val file = File(dir, "${System.currentTimeMillis()}.$ext")
     return FileProvider.getUriForFile(context, context.packageName + ".files", file)
@@ -476,6 +476,8 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
             }
         }
 
+        TicketParts(app, t, canEdit, open)
+
         if (t.mediaList.isNotEmpty()) {
             Text("Photos and videos (${t.mediaList.size})", style = MaterialTheme.typography.titleSmall)
             MediaGrid(app, t.mediaList) { m -> open(Sub.Media(m.id, m.kind, t.number)) }
@@ -499,6 +501,64 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Parts on this ticket, and Add part from the inventory. */
+@Composable
+private fun TicketParts(app: WireTrackApp, t: Ticket, canEdit: Boolean, open: (Sub) -> Unit) {
+    var parts by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.Item>?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.Item?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(t.id, reload) { parts = runCatching { app.api.ticketParts(t.id) }.getOrNull() }
+    val list = parts ?: return  // no inventory permission: no parts section
+    if (picking) PartPicker(app, onDismiss = { picking = false }) { picking = false; chosen = it }
+    chosen?.let { item ->
+        ItemActionDialog(app, item, "allocate", presetTicket = t, onDismiss = { chosen = null }) { chosen = null; reload++ }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Parts (${list.size})", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        if (canEdit) TextButton(onClick = { picking = true }) { Text("+ Add part") }
+    }
+    list.forEach { p ->
+        ListItem(
+            headlineContent = { Text(p.name) },
+            supportingContent = { Text(listOfNotNull(p.amount, if (p.status == "installed") "installed" else "not installed yet",
+                p.installLocation.ifBlank { null }, p.serial?.let { "SN $it" }).joinToString(" · ")) },
+            modifier = Modifier.clickable { open(Sub.Item(p.id)) },
+        )
+    }
+}
+
+/** Search stock to put on a ticket. */
+@Composable
+private fun PartPicker(app: WireTrackApp, onDismiss: () -> Unit, onPick: (io.github.justinmarxgit.wiretrack.data.Item) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var items by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.Item>>(emptyList()) }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) kotlinx.coroutines.delay(200)
+        items = runCatching { app.api.items(mapOf("q" to query, "status" to "in_stock", "sort" to "name")) }.getOrDefault(emptyList())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a part from stock") },
+        text = {
+            Column {
+                OutlinedTextField(query, { query = it }, placeholder = { Text("Search name, serial, part no.") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth())
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(items, key = { it.id }) { i ->
+                        ListItem(headlineContent = { Text(i.name) },
+                            supportingContent = { Text(listOfNotNull(i.amount, i.stockPlace?.name, i.serial?.let { "SN $it" }).joinToString(" · ")) },
+                            modifier = Modifier.clickable { onPick(i) })
+                    }
+                    if (items.isEmpty()) item { Muted(if (query.isBlank()) "Nothing in stock yet." else "Nothing in stock matches.") }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Deleting can't be undone, so the ticket number has to be typed again. */
@@ -537,7 +597,7 @@ private fun DeleteTicketDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Un
 }
 
 @Composable
-private fun QuickAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier,
+internal fun QuickAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier,
                         onClick: () -> Unit) {
     Surface(onClick = onClick, color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium,
         modifier = modifier.heightIn(min = 72.dp)) {
@@ -550,7 +610,7 @@ private fun QuickAction(label: String, icon: androidx.compose.ui.graphics.vector
 }
 
 @Composable
-private fun MediaGrid(app: WireTrackApp, items: List<MediaItem>, onOpen: (MediaItem) -> Unit) {
+internal fun MediaGrid(app: WireTrackApp, items: List<MediaItem>, onOpen: (MediaItem) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

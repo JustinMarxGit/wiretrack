@@ -214,3 +214,94 @@ data class ServerUpdate(
     val progress: UpdateProgress? = null,
     @SerialName("can_update") val canUpdate: Boolean = false,
 )
+
+// Inventory -------------------------------------------------------------------------------------
+
+@Serializable
+data class FieldDef(val key: String = "", val label: String, val type: String = "text",
+                    val options: List<String> = emptyList(), val unit: String = "")
+
+@Serializable
+data class InvCategory(val id: String, val name: String, @SerialName("parent_id") val parentId: String? = null,
+                       val fields: List<FieldDef> = emptyList(), val items: Int = 0)
+
+@Serializable
+data class StockPlace(val id: String, val name: String, val kind: String = "store", val archived: Boolean = false)
+
+@Serializable
+data class KeyLabel(val key: String, val label: String)
+
+@Serializable
+data class InvMeta(
+    val categories: List<InvCategory> = emptyList(),
+    @SerialName("stock_places") val stockPlaces: List<StockPlace> = emptyList(),
+    val statuses: List<KeyLabel> = emptyList(),
+    val units: List<String> = emptyList(),
+    val manufacturers: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+) {
+    fun category(id: String?) = categories.firstOrNull { it.id == id }
+    /** "Solar › Inverters" */
+    fun path(id: String?): String {
+        val parts = mutableListOf<String>()
+        var cur = category(id)
+        var guard = 0
+        while (cur != null && guard++ < 10) { parts.add(0, cur.name); cur = category(cur.parentId) }
+        return parts.joinToString(" › ")
+    }
+    fun statusLabel(key: String) = statuses.firstOrNull { it.key == key }?.label ?: key
+}
+
+@Serializable
+data class TicketRef(val id: String, val number: String, val title: String = "")
+
+@Serializable
+data class HistoryEntry(val at: String, val by: String = "", val action: String,
+                        val details: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()))
+
+@Serializable
+data class ItemConfig(
+    val id: String, val name: String, val version: Int, val kind: String, val body: String = "",
+    val filename: String = "", val size: Long = 0, val note: String = "", val by: String = "",
+    @SerialName("created_at") val createdAt: String = "", val versions: Int = 1,
+)
+
+@Serializable
+data class Item(
+    val id: String,
+    val name: String,
+    val category: Ref? = null,
+    val manufacturer: String = "",
+    val model: String = "",
+    @SerialName("part_number") val partNumber: String = "",
+    val serial: String? = null,
+    val quantity: Double = 1.0,
+    val unit: String = "pcs",
+    val status: String = "in_stock",
+    @SerialName("stock_place") val stockPlace: Ref? = null,
+    val site: Ref? = null,
+    val ticket: TicketRef? = null,
+    @SerialName("install_location") val installLocation: String = "",
+    @SerialName("installed_at") val installedAt: String? = null,
+    @SerialName("low_stock") val lowStock: Double? = null,
+    @SerialName("is_low") val isLow: Boolean = false,
+    val notes: String = "",
+    val fields: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+    val tags: List<String> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String = "",
+    val history: List<HistoryEntry> = emptyList(),
+    @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
+    val configs: List<ItemConfig>? = null,
+) {
+    /** "100 m", "1 pcs" → "1", "2.5 m" */
+    val amount get() = (if (quantity % 1.0 == 0.0) quantity.toLong().toString() else "%.2f".format(quantity).trimEnd('0').trimEnd('.')) +
+        if (unit == "pcs" && quantity == 1.0) "" else " $unit"
+    val where get() = when (status) {
+        "allocated" -> ticket?.let { "On ${it.number}" } ?: "Allocated"
+        "installed" -> listOfNotNull(site?.name, installLocation.ifBlank { null }).joinToString(" · ").ifBlank { "Installed" }
+        else -> stockPlace?.name ?: site?.name ?: ""
+    }
+}
+
+@Serializable
+data class ActionResult(val item: Item, val rest: Item? = null)

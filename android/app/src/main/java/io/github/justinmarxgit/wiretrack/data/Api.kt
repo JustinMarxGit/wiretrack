@@ -205,11 +205,59 @@ class Api(private val session: Session) {
     suspend fun startServerUpdate() = call("POST", "/api/system/update")
     suspend fun storage() = get<StorageStatus>("/api/system/storage")
 
+    // Inventory -----------------------------------------------------------------------------
+
+    suspend fun inventoryMeta() = get<InvMeta>("/api/inventory/meta")
+
+    suspend fun items(filters: Map<String, String?>): List<Item> {
+        val q = filters.filterValues { !it.isNullOrBlank() }
+            .map { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }.joinToString("&")
+        return get("/api/items" + if (q.isEmpty()) "" else "?$q")
+    }
+    suspend fun item(id: String) = get<Item>("/api/items/$id")
+    suspend fun createItem(body: JsonObject) = send<Item>("POST", "/api/items", body)
+    suspend fun updateItem(id: String, body: JsonObject) = send<Item>("PUT", "/api/items/$id", body)
+    suspend fun deleteItem(id: String) = call("DELETE", "/api/items/$id")
+    suspend fun itemAction(id: String, body: JsonObject) = send<ActionResult>("POST", "/api/items/$id/action", body)
+    suspend fun createCategory(body: JsonObject) = send<InvCategory>("POST", "/api/categories", body)
+    suspend fun updateCategory(id: String, body: JsonObject) = send<InvCategory>("PUT", "/api/categories/$id", body)
+    suspend fun createStockPlace(name: String, kind: String) = send<StockPlace>("POST", "/api/stock-places",
+        buildJsonObject { put("id", java.util.UUID.randomUUID().toString()); put("name", name); put("kind", kind) })
+    suspend fun saveTextConfig(itemId: String, name: String, body: String, note: String) = send<ItemConfig>(
+        "POST", "/api/items/$itemId/configs", buildJsonObject { put("name", name); put("body", body); put("note", note) })
+    suspend fun configVersions(itemId: String, name: String) =
+        get<List<ItemConfig>>("/api/items/$itemId/configs/" + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20"))
+    fun configDownloadUrl(configId: String) = url("/api/configs/$configId/download")
+    suspend fun ticketParts(ticketId: String) = get<List<Item>>("/api/tickets/$ticketId/parts")
+
+    /** A configuration file picked on the phone. */
+    suspend fun saveFileConfig(itemId: String, name: String, note: String, filename: String,
+                               bytes: ByteArray): ItemConfig = withContext(Dispatchers.IO) {
+        val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("name", name).addFormDataPart("note", note)
+            .addFormDataPart("file", filename, bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val request = Request.Builder().url(url("/api/items/$itemId/configs/file")).post(form).build()
+        try {
+            client.newCall(request).execute().use { r ->
+                val text = r.body.string()
+                if (!r.isSuccessful) {
+                    val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    throw ApiException(r.code, o?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${r.code}",
+                        o?.get("message")?.jsonPrimitive?.contentOrNull ?: "The upload failed (${r.code}).")
+                }
+                json.decodeFromString<ItemConfig>(text)
+            }
+        } catch (e: IOException) {
+            throw OfflineException(e)
+        }
+    }
+
     fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
     fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")
 
     /** Multipart upload; the id makes a retry harmless (the server returns what already arrived). */
-    suspend fun uploadMedia(ticketId: String, id: String, file: java.io.File, contentType: String,
+    suspend fun uploadMedia(target: String, id: String, file: java.io.File, contentType: String,
                             thumb: java.io.File?, fields: Map<String, String>,
                             progress: (Float) -> Unit): MediaItem = withContext(Dispatchers.IO) {
         val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
@@ -217,7 +265,7 @@ class Api(private val session: Session) {
         fields.forEach { (k, v) -> form.addFormDataPart(k, v) }
         form.addFormDataPart("file", file.name, ProgressBody(file, contentType.toMediaType(), progress))
         if (thumb != null) form.addFormDataPart("thumb", thumb.name, thumb.asRequestBody("image/jpeg".toMediaType()))
-        val request = Request.Builder().url(url("/api/tickets/$ticketId/media")).post(form.build()).build()
+        val request = Request.Builder().url(url(target)).post(form.build()).build()
         try {
             client.newCall(request).execute().use { r ->
                 val text = r.body.string()
