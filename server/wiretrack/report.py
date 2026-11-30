@@ -1,0 +1,214 @@
+"""The job report: a ticket as a PDF job card to send the customer.
+
+It has the company's details (Settings → Job report), the ticket, site and customer, the notes, photos, parts used
+and time spent, and the tickets it absorbed. Built with fpdf2's standard fonts, so text is kept to Latin-1.
+"""
+
+import io
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from fpdf import FPDF
+from PIL import Image
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import config, settings
+from .models import Item, Media, Note, Site, Ticket, TimeEntry, User
+
+log = logging.getLogger("wiretrack")
+
+settings.DEFAULTS["report"] = {"company": "", "address": "", "phone": "", "email": "", "footer": ""}
+
+PUNCT = {"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "...", "•": "*", "€": "EUR", "²": "2",
+         "³": "3", "→": "->", "✓": "v"}
+
+
+def clean(text: str | None) -> str:
+    text = text or ""
+    for a, b in PUNCT.items():
+        text = text.replace(a, b)
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def _tz():
+    try:
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:
+        return None
+
+
+def _when(dt) -> str:
+    return dt.astimezone(_tz()).strftime("%d %b %Y %H:%M") if dt else ""
+
+
+def _duration(minutes: int) -> str:
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+class JobCard(FPDF):
+    def __init__(self, company: dict):
+        super().__init__(format="A4")
+        self.company = company
+        self.set_auto_page_break(True, margin=18)
+        self.set_margins(16, 16, 16)
+
+    def header(self):
+        c = self.company
+        self.set_font("Helvetica", "B", 15)
+        self.cell(0, 8, clean(c.get("company") or "Job report"), new_x="LMARGIN", new_y="NEXT")
+        self.set_font("Helvetica", "", 9)
+        line = " | ".join(x for x in (c.get("address"), c.get("phone"), c.get("email")) if x)
+        if line:
+            self.set_text_color(90, 90, 90)
+            self.multi_cell(0, 4.5, clean(line), new_x="LMARGIN", new_y="NEXT")
+            self.set_text_color(0, 0, 0)
+        self.set_draw_color(138, 90, 0)
+        self.set_line_width(0.6)
+        self.line(16, self.get_y() + 2, 194, self.get_y() + 2)
+        self.ln(6)
+
+    def footer(self):
+        self.set_y(-13)
+        self.set_font("Helvetica", "", 8)
+        self.set_text_color(120, 120, 120)
+        footer = self.company.get("footer") or ""
+        self.cell(0, 5, clean(f"{footer}   Page {self.page_no()}/{{nb}}".strip()), align="C")
+        self.set_text_color(0, 0, 0)
+
+    def heading(self, text: str):
+        if self.get_y() > 250:
+            self.add_page()
+        self.ln(3)
+        self.set_font("Helvetica", "B", 12)
+        self.cell(0, 7, clean(text), new_x="LMARGIN", new_y="NEXT")
+        self.set_font("Helvetica", "", 10)
+
+    def pair(self, label: str, value: str):
+        if not value:
+            return
+        self.set_font("Helvetica", "B", 10)
+        self.cell(38, 6, clean(label))
+        self.set_font("Helvetica", "", 10)
+        self.multi_cell(0, 6, clean(value), new_x="LMARGIN", new_y="NEXT")
+
+    def text(self, value: str, size: int = 10):
+        self.set_font("Helvetica", "", size)
+        self.multi_cell(0, 5, clean(value), new_x="LMARGIN", new_y="NEXT")
+
+
+def _photo(root, m: Media) -> bytes | None:
+    path = root / (m.thumb_path or m.path)
+    if m.kind != "photo" and not m.thumb_path:
+        return None
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((900, 900))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=80)
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
+def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: bool = True) -> bytes:
+    from .api.media import media_root
+    company = settings.get(s, "report")
+    pdf = JobCard(company)
+    pdf.alias_nb_pages()
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.multi_cell(0, 7, clean(f"Job {t.number}: {t.title}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1)
+    site = s.get(Site, t.site_id) if t.site_id else None
+    assignee = s.get(User, t.assignee_id) if t.assignee_id else None
+    pdf.pair("Status", status_label)
+    pdf.pair("Opened", _when(t.created_at))
+    if t.closed_at:
+        pdf.pair("Finished", _when(t.closed_at))
+    if assignee:
+        pdf.pair("Electrician", assignee.display_name or assignee.username)
+    if site:
+        pdf.pair("Site", site.name)
+        pdf.pair("Address", site.address)
+        pdf.pair("Customer", " ".join(x for x in (site.customer_name, site.customer_phone) if x))
+    if t.description:
+        pdf.heading("Description")
+        pdf.text(t.description)
+
+    # The tickets it absorbed count as part of this job
+    absorbed = s.scalars(select(Ticket).where(Ticket.absorbed_into_id == t.id).order_by(Ticket.day, Ticket.seq)).all()
+    ids = [t.id] + [a.id for a in absorbed]
+
+    if notes:
+        rows = s.scalars(select(Note).where(Note.ticket_id.in_(ids)).order_by(Note.created_at)).all()
+        if rows:
+            names = {u.id: (u.display_name or u.username) for u in
+                     s.scalars(select(User).where(User.id.in_({n.author_id for n in rows if n.author_id})))}
+            pdf.heading("Work done")
+            for n in rows:
+                pdf.set_font("Helvetica", "I", 8)
+                pdf.set_text_color(100, 100, 100)
+                pdf.cell(0, 5, clean(f"{_when(n.created_at)}  {names.get(n.author_id, '')}"), new_x="LMARGIN",
+                         new_y="NEXT")
+                pdf.set_text_color(0, 0, 0)
+                pdf.text(n.body)
+                pdf.ln(1)
+
+    parts = s.scalars(select(Item).where(Item.ticket_id.in_(ids)).order_by(Item.name)).all()
+    if parts:
+        pdf.heading("Parts and materials")
+        for p in parts:
+            qty = f"{p.quantity:g} {p.unit}".strip()
+            bits = [x for x in (p.manufacturer, p.model, f"SN {p.serial}" if p.serial else "", p.install_location) if x]
+            pdf.text(f"{qty}  {p.name}" + (f"  ({', '.join(bits)})" if bits else ""))
+
+    entries = s.scalars(select(TimeEntry).where(TimeEntry.ticket_id.in_(ids), TimeEntry.ended_at.is_not(None))
+                        .order_by(TimeEntry.started_at)).all()
+    if entries:
+        names = {u.id: (u.display_name or u.username) for u in
+                 s.scalars(select(User).where(User.id.in_({e.user_id for e in entries})))}
+        pdf.heading("Time on the job")
+        total = 0
+        for e in entries:
+            mins = int((e.ended_at - e.started_at).total_seconds() // 60)
+            total += mins
+            pdf.text(f"{_when(e.started_at)} - {e.ended_at.astimezone(_tz()):%H:%M}  {_duration(mins)}  "
+                     f"{names.get(e.user_id, '')}" + (f"  {e.note}" if e.note else ""))
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(0, 6, clean(f"Total: {_duration(total)}"), new_x="LMARGIN", new_y="NEXT")
+
+    if absorbed:
+        pdf.heading("Included tickets")
+        for a in absorbed:
+            pdf.text(f"{a.number}  {a.title}")
+
+    if photos:
+        media = s.scalars(select(Media).where(Media.ticket_id.in_(ids), Media.kind == "photo")
+                          .order_by(Media.created_at)).all()
+        root = media_root()
+        images = [img for img in (_photo(root, m) for m in media[:24]) if img]
+        if images:
+            pdf.heading("Photos")
+            # Three per row, each fitted into the same box
+            box_w, box_h, gap = 56.0, 42.0, 5.0
+            for i, img in enumerate(images):
+                col = i % 3
+                if col == 0:
+                    if i:
+                        pdf.set_y(pdf.get_y() + box_h + gap)
+                    if pdf.get_y() + box_h > 280:
+                        pdf.add_page()
+                with Image.open(io.BytesIO(img)) as im:
+                    scale = min(box_w / im.width, box_h / im.height)
+                    w, h = im.width * scale, im.height * scale
+                x = pdf.l_margin + col * (box_w + gap) + (box_w - w) / 2
+                pdf.image(io.BytesIO(img), x=x, y=pdf.get_y() + (box_h - h) / 2, w=w, h=h)
+            pdf.set_y(pdf.get_y() + box_h + gap)
+
+    pdf.set_font("Helvetica", "", 8)
+    pdf.set_text_color(120, 120, 120)
+    pdf.cell(0, 6, clean(f"Made {datetime.now(_tz()):%d %b %Y %H:%M} with WireTrack"), new_x="LMARGIN", new_y="NEXT")
+    return bytes(pdf.output())

@@ -13,11 +13,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from .. import config, settings
+from .. import activity, config, settings
 from ..auth import Caller, now, requires
 from ..db import DB
 from ..errors import bad_request, forbidden, not_found
-from ..models import Site, SiteVisit, Ticket, TimeEntry
+from ..models import Site, SiteVisit, Ticket, TimeEntry, User
 from .work import _names, closed_keys, tombstone
 
 router = APIRouter(prefix="/api")
@@ -143,6 +143,10 @@ def create_entry(body: EntryBody, c: requires("time.track"), s: DB):
     if body.id:
         e.id = body.id
     s.add(e)
+    if e.ticket_id and (t := s.get(Ticket, e.ticket_id)):
+        owner_user = s.get(User, owner)
+        activity.event(s, t, c.user, "time", who=activity.name_of(owner_user), running=e.ended_at is None,
+                       minutes=_minutes(e) if e.ended_at else None)
     s.flush()
     s.refresh(e)
     return entries_json(s, [e])[0]

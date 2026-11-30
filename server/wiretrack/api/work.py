@@ -7,7 +7,7 @@ the phone made the ticket when it was offline (up to a week back).
 """
 
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
@@ -15,11 +15,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from .. import audit, config, settings
+from .. import activity, audit, config, settings
 from ..auth import Caller, CurrentCaller, client_ip, now, requires
 from ..db import DB
 from ..errors import bad_request, forbidden, not_found
-from ..models import Media, Note, Site, Ticket, Tombstone, User
+from ..models import Media, Note, Site, Ticket, TicketEvent, TicketFollower, TicketLink, Tombstone, User
 
 router = APIRouter(prefix="/api")
 
@@ -27,11 +27,11 @@ PRIORITIES = ["low", "normal", "high", "urgent"]
 
 settings.DEFAULTS["tickets"] = {
     "statuses": [
-        {"key": "open", "label": "Open", "closed": False},
-        {"key": "in_progress", "label": "In progress", "closed": False},
-        {"key": "waiting", "label": "Waiting for parts", "closed": False},
-        {"key": "done", "label": "Done", "closed": True},
-        {"key": "closed", "label": "Closed", "closed": True},
+        {"key": "open", "label": "Open", "closed": False, "color": "#E8A10F"},
+        {"key": "in_progress", "label": "In progress", "closed": False, "color": "#1565C0"},
+        {"key": "waiting", "label": "Waiting for parts", "closed": False, "color": "#8E244D"},
+        {"key": "done", "label": "Done", "closed": True, "color": "#2E7D32"},
+        {"key": "closed", "label": "Closed", "closed": True, "color": "#6B6A64"},
     ],
 }
 
@@ -42,6 +42,16 @@ def statuses(s: Session) -> list[dict]:
 
 def closed_keys(s: Session) -> set[str]:
     return {st["key"] for st in statuses(s) if st["closed"]}
+
+
+def status_label(s: Session, key: str) -> str:
+    return next((st["label"] for st in statuses(s) if st["key"] == key), key)
+
+
+def closing_status(s: Session) -> str:
+    """The status an absorbed ticket gets: "closed" if there is one, else the first closed status."""
+    keys = [st["key"] for st in statuses(s) if st["closed"]]
+    return "closed" if "closed" in keys else keys[0]
 
 
 def today() -> date:
@@ -214,13 +224,18 @@ def next_number(s: Session, day: date) -> tuple[int, str]:
     return seq, f"{day:%Y%m%d}-{seq}"
 
 
-def can_see(c: Caller, t: Ticket) -> bool:
-    return c.has("tickets.view") and (c.has("tickets.view_all") or c.user.id in (t.assignee_id, t.created_by))
+def can_see(c: Caller, t: Ticket, s: Session | None = None) -> bool:
+    """Seeing every ticket needs tickets.view_all; otherwise your own, ones assigned to you, and ones you follow."""
+    if not c.has("tickets.view"):
+        return False
+    if c.has("tickets.view_all") or c.user.id in (t.assignee_id, t.created_by):
+        return True
+    return s is not None and s.get(TicketFollower, (t.id, c.user.id)) is not None
 
 
 def _ticket(s: Session, c: Caller, ticket_id: uuid.UUID) -> Ticket:
     t = s.get(Ticket, ticket_id)
-    if t is None or not can_see(c, t):
+    if t is None or not can_see(c, t, s):
         raise not_found("That ticket")
     return t
 
@@ -232,14 +247,32 @@ def _names(s: Session, ids) -> dict:
     return {u.id: (u.display_name or u.username) for u in s.scalars(select(User).where(User.id.in_(ids)))}
 
 
-def ticket_json(s: Session, t: Ticket, names: dict, sites: dict, counts: dict | None = None) -> dict:
+def _overdue(t: Ticket, closed: set[str]) -> bool:
+    if t.due_date is None or t.status in closed:
+        return False
+    day = today()
+    if t.due_date != day:
+        return t.due_date < day
+    if t.due_time is None:
+        return False
+    try:
+        return datetime.now(ZoneInfo(config.TIMEZONE)).time() > t.due_time
+    except Exception:
+        return False
+
+
+def ticket_json(s: Session, t: Ticket, names: dict, sites: dict, counts: dict | None = None,
+                closed: set[str] | None = None, absorbed_into: dict | None = None) -> dict:
     site = sites.get(t.site_id)
     out = {
         "id": str(t.id), "number": t.number, "title": t.title, "description": t.description,
         "status": t.status, "priority": t.priority,
         "site": {"id": str(site.id), "name": site.name} if site else None,
         "assignee": {"id": str(t.assignee_id), "name": names.get(t.assignee_id, "")} if t.assignee_id else None,
-        "created_by": names.get(t.created_by, ""), "due_date": t.due_date, "tags": t.tags,
+        "created_by": names.get(t.created_by, ""), "due_date": t.due_date,
+        "due_time": t.due_time.strftime("%H:%M") if t.due_time else None,
+        "overdue": _overdue(t, closed if closed is not None else closed_keys(s)), "tags": t.tags,
+        "absorbed_into": (absorbed_into or {}).get(t.absorbed_into_id) if t.absorbed_into_id else None,
         "created_at": t.created_at, "updated_at": t.updated_at, "closed_at": t.closed_at, "rev": t.rev,
     }
     if counts is not None:
@@ -260,16 +293,44 @@ def _render(s: Session, tickets: list[Ticket], with_counts: bool = True) -> list
         for tid, n in s.execute(select(Media.ticket_id, func.count()).where(Media.ticket_id.in_(ids))
                                 .group_by(Media.ticket_id)):
             counts[("m", tid)] = n
-    return [ticket_json(s, t, names, sites, counts if with_counts else None) for t in tickets]
+    closed = closed_keys(s)
+    parent_ids = {t.absorbed_into_id for t in tickets if t.absorbed_into_id}
+    parents = {p.id: {"id": str(p.id), "number": p.number, "title": p.title}
+               for p in s.scalars(select(Ticket).where(Ticket.id.in_(parent_ids)))} if parent_ids else {}
+    return [ticket_json(s, t, names, sites, counts if with_counts else None, closed, parents) for t in tickets]
+
+
+PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 
 
 @router.get("/tickets")
 def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = "", open: bool | None = None,
                  site_id: uuid.UUID | None = None, assignee: str = "", limit: int = Query(default=100, le=500),
-                 offset: int = 0):
+                 offset: int = 0, sort: str = "updated", tag: str = "", due: str = "", following: bool = False,
+                 sent_to_me: bool = False):
     query = select(Ticket)
+    mine = select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)
     if not c.has("tickets.view_all"):
-        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.created_by == c.user.id))
+        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.created_by == c.user.id, Ticket.id.in_(mine)))
+    if following:
+        query = query.where(Ticket.id.in_(mine))
+    if sent_to_me:
+        sent = select(TicketEvent.ticket_id).where(TicketEvent.action == "sent",
+                                                   TicketEvent.details["to_id"].astext == str(c.user.id))
+        query = query.where(Ticket.id.in_(sent), Ticket.assignee_id == c.user.id)
+    if tag.strip():
+        query = query.where(Ticket.tags.contains([tag.strip()]))
+    if due:
+        day = today()
+        if due not in ("overdue", "today", "week"):
+            raise bad_request("due must be overdue, today or week.")
+        query = query.where(Ticket.status.notin_(closed_keys(s)), Ticket.due_date.is_not(None))
+        if due == "overdue":
+            query = query.where(Ticket.due_date < day)
+        elif due == "today":
+            query = query.where(Ticket.due_date == day)
+        else:
+            query = query.where(Ticket.due_date >= day, Ticket.due_date <= day + timedelta(days=7))
     if status:
         query = query.where(Ticket.status.in_([x for x in status.split(",") if x]))
     if open is not None:
@@ -287,8 +348,25 @@ def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = 
         like = f"%{q.strip()}%"
         query = query.outerjoin(Site, Site.id == Ticket.site_id).where(or_(
             Ticket.number.ilike(like), Ticket.title.ilike(like), Ticket.description.ilike(like), Site.name.ilike(like)))
-    tickets = s.scalars(query.order_by(Ticket.updated_at.desc()).limit(limit).offset(offset)).all()
+    order = {
+        "updated": [Ticket.updated_at.desc()],
+        "created": [Ticket.created_at.desc()],
+        "number": [Ticket.day.desc(), Ticket.seq.desc()],
+        "due": [Ticket.due_date.asc().nulls_last(), Ticket.due_time.asc().nulls_last(), Ticket.updated_at.desc()],
+        "priority": [func.array_position(text("ARRAY['urgent','high','normal','low']::varchar[]"), Ticket.priority),
+                     Ticket.updated_at.desc()],
+    }.get(sort)
+    if order is None:
+        raise bad_request("sort must be updated, created, number, due or priority.")
+    tickets = s.scalars(query.order_by(*order).limit(limit).offset(offset)).all()
     return _render(s, list(tickets))
+
+
+@router.get("/tickets/tags")
+def ticket_tags(c: requires("tickets.view"), s: DB):
+    """Tags already in use, for suggestions."""
+    rows = s.execute(text("SELECT DISTINCT jsonb_array_elements_text(tags) AS t FROM tickets ORDER BY 1")).all()
+    return [r[0] for r in rows]
 
 
 class NewTicket(BaseModel):
@@ -300,6 +378,7 @@ class NewTicket(BaseModel):
     site_id: uuid.UUID | None = None
     assignee_id: uuid.UUID | None = None
     due_date: date | None = None
+    due_time: time | None = None
     tags: list[str] = []
     # When the phone made it, if it was offline; decides the number's date
     created_on: date | None = None
@@ -334,7 +413,8 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     seq, number = next_number(s, day)
     t = Ticket(number=number, day=day, seq=seq, title=body.title.strip(), description=body.description,
                status=body.status, priority=body.priority, site_id=body.site_id, assignee_id=body.assignee_id,
-               due_date=body.due_date, tags=[x.strip() for x in body.tags if x.strip()][:20], created_by=c.user.id)
+               due_date=body.due_date, due_time=body.due_time if body.due_date else None,
+               tags=[x.strip() for x in body.tags if x.strip()][:20], created_by=c.user.id)
     if body.id:
         t.id = body.id
     if t.status in closed_keys(s):
@@ -344,6 +424,11 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     s.refresh(t)
     audit.record(s, "ticket_created", actor=c.user, ip=client_ip(request), target_type="ticket", target_id=t.id,
                  number=number)
+    activity.event(s, t, c.user, "created")
+    activity.follow(s, t.id, c.user.id, t.assignee_id)
+    if t.assignee_id:
+        activity.notify(s, [t.assignee_id], "assigned", t, f"{activity.label(t)} was assigned to you",
+                        actor=c.user)
     return _render(s, [t])[0]
 
 
@@ -360,6 +445,15 @@ def media_json(m: Media) -> dict:
             "created_at": m.created_at, "rev": m.rev}
 
 
+def event_json(e: TicketEvent) -> dict:
+    return {"id": str(e.id), "action": e.action, "actor": e.actor_name, "details": e.details,
+            "created_at": e.created_at}
+
+
+def _brief(t: Ticket) -> dict:
+    return {"id": str(t.id), "number": t.number, "title": t.title, "status": t.status}
+
+
 @router.get("/tickets/{ticket_id}")
 def get_ticket(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB):
     t = _ticket(s, c, ticket_id)
@@ -369,6 +463,24 @@ def get_ticket(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB):
     out["notes_list"] = [note_json(n, names) for n in notes]
     out["media_list"] = [media_json(m) for m in
                          s.scalars(select(Media).where(Media.ticket_id == t.id).order_by(Media.created_at)).all()]
+    events = select(TicketEvent).where(TicketEvent.ticket_id == t.id).order_by(TicketEvent.created_at)
+    out["history"] = [event_json(e) for e in s.scalars(events)]
+    absorbed = select(Ticket).where(Ticket.absorbed_into_id == t.id).order_by(Ticket.day, Ticket.seq)
+    out["absorbed"] = [_brief(x) for x in s.scalars(absorbed)]
+    links = s.scalars(select(TicketLink).where(or_(TicketLink.from_id == t.id, TicketLink.to_id == t.id))).all()
+    others = {x.id: x for x in s.scalars(select(Ticket).where(Ticket.id.in_(
+        {lk.to_id if lk.from_id == t.id else lk.from_id for lk in links})))} if links else {}
+    out["links"] = []
+    for lk in links:
+        other = others.get(lk.to_id if lk.from_id == t.id else lk.from_id)
+        if other is None:
+            continue
+        # "follow_up": the "from" ticket is a follow-up of the "to" ticket
+        role = "related" if lk.kind == "related" else ("follow_up_of" if lk.from_id == t.id else "followed_up_by")
+        out["links"].append({"id": str(lk.id), "kind": role, "ticket": _brief(other)})
+    fol = activity.followers(s, t.id)
+    out["following"] = c.user.id in fol
+    out["followers"] = sorted(_names(s, fol).values())
     return out
 
 
@@ -382,7 +494,9 @@ class TicketChange(BaseModel):
     assignee_id: uuid.UUID | None = None
     clear_assignee: bool = False
     due_date: date | None = None
+    due_time: time | None = None
     clear_due_date: bool = False
+    clear_due_time: bool = False
     tags: list[str] | None = None
 
 
@@ -392,11 +506,14 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
     _check_fields(s, c, body.status, body.priority, body.site_id, body.assignee_id, t.assignee_id)
     if body.clear_assignee and t.assignee_id not in (None, c.user.id) and not c.has("tickets.assign"):
         raise forbidden("You can't take someone else off a ticket.")
-    changes = body.model_dump(exclude_none=True, exclude={"clear_site", "clear_assignee", "clear_due_date"})
+    changes = body.model_dump(exclude_none=True, exclude={"clear_site", "clear_assignee", "clear_due_date",
+                                                          "clear_due_time"})
     if "title" in changes:
         changes["title"] = changes["title"].strip()
     if "tags" in changes:
         changes["tags"] = [x.strip() for x in changes["tags"] if x.strip()][:20]
+    before = {"status": t.status, "priority": t.priority, "assignee_id": t.assignee_id, "site_id": t.site_id,
+              "due": (t.due_date, t.due_time), "tags": list(t.tags), "title": t.title, "description": t.description}
     for k, v in changes.items():
         setattr(t, k, v)
     if body.clear_site:
@@ -404,8 +521,10 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
     if body.clear_assignee:
         t.assignee_id = None
     if body.clear_due_date:
-        t.due_date = None
-    if "status" in changes:
+        t.due_date, t.due_time = None, None
+    if body.clear_due_time:
+        t.due_time = None
+    if t.status != before["status"]:
         closed = closed_keys(s)
         if t.status in closed and t.closed_at is None:
             t.closed_at = now()
@@ -413,10 +532,45 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
             t.closed_at = None
         audit.record(s, "ticket_status", actor=c.user, ip=client_ip(request), target_type="ticket", target_id=t.id,
                      number=t.number, status=t.status)
+    record_changes(s, c, t, before)
     t.updated_at = now()
     s.flush()
     s.refresh(t)
     return _render(s, [t])[0]
+
+
+def record_changes(s: Session, c: Caller, t: Ticket, before: dict, message: str | None = None) -> None:
+    """History lines and notifications for what changed on a ticket."""
+    if t.status != before["status"]:
+        label = status_label(s, t.status)
+        activity.event(s, t, c.user, "status", to=t.status, label=label, was=before["status"])
+        activity.notify_followers(s, t, c.user, "status", f"{activity.label(t)}: {label}")
+    if t.priority != before["priority"]:
+        activity.event(s, t, c.user, "priority", to=t.priority)
+    if t.assignee_id != before["assignee_id"]:
+        to = s.get(User, t.assignee_id) if t.assignee_id else None
+        sent = message is not None
+        activity.event(s, t, c.user, "sent" if sent else "assigned", to=activity.name_of(to) or None,
+                       to_id=str(to.id) if to else None, message=message or None)
+        audit.record(s, "ticket_assigned", actor=c.user, target_type="ticket", target_id=t.id, number=t.number,
+                     to=activity.name_of(to) or None)
+        if to is not None:
+            activity.follow(s, t.id, to.id)
+            if sent:
+                activity.notify(s, [to.id], "sent", t, f"{activity.name_of(c.user)} sent you {activity.label(t)}",
+                                message, c.user)
+            else:
+                activity.notify(s, [to.id], "assigned", t, f"{activity.label(t)} was assigned to you", actor=c.user)
+    if t.site_id != before["site_id"]:
+        site = s.get(Site, t.site_id) if t.site_id else None
+        activity.event(s, t, c.user, "site", to=site.name if site else None)
+    if (t.due_date, t.due_time) != before["due"]:
+        activity.event(s, t, c.user, "due", date=t.due_date.isoformat() if t.due_date else None,
+                       time=t.due_time.strftime("%H:%M") if t.due_time else None)
+    if list(t.tags) != before["tags"]:
+        activity.event(s, t, c.user, "tags", tags=list(t.tags))
+    if t.title != before["title"] or t.description != before["description"]:
+        activity.event(s, t, c.user, "edited")
 
 
 @router.delete("/tickets/{ticket_id}")
@@ -460,6 +614,14 @@ def add_note(ticket_id: uuid.UUID, body: NoteBody, c: requires("tickets.edit"), 
         n.id = body.id
     s.add(n)
     t.updated_at = now()
+    # @mentions are told (and follow from now on); everyone else following hears about the note
+    who = activity.name_of(c.user)
+    named = [u for u in activity.mentioned(s, n.body) if u.id != c.user.id]
+    activity.notify(s, [u.id for u in named], "mention", t, f"{who} mentioned you on {activity.label(t)}",
+                    n.body, c.user)
+    activity.notify_followers(s, t, c.user, "note", f"{who} added a note to {activity.label(t)}", n.body,
+                              skip=[u.id for u in named])
+    activity.follow(s, t.id, c.user.id, *[u.id for u in named])
     s.flush()
     s.refresh(n)
     return note_json(n, {c.user.id: c.user.display_name or c.user.username})

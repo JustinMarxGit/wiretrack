@@ -27,7 +27,7 @@ PERMISSIONS: dict[str, dict[str, str]] = {
     },
     "Lists": {
         "categories.edit": "Add and edit categories, units, stock places and tags",
-        "templates.edit": "Create and edit checklist templates",
+        "templates.edit": "Create and edit checklist and ticket templates",
     },
     "Time": {
         "time.track": "Log own time",

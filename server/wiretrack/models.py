@@ -1,7 +1,7 @@
 """Database tables. Every change here needs an Alembic migration (server/alembic/versions)."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from sqlalchemy import (
     BigInteger,
@@ -15,6 +15,7 @@ from sqlalchemy import (
     Sequence,
     String,
     Text,
+    Time,
     UniqueConstraint,
     func,
     text,
@@ -269,7 +270,11 @@ class Ticket(Base):
     assignee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     due_date: Mapped[date | None] = mapped_column(Date)
+    due_time: Mapped[time | None] = mapped_column(Time)
     tags: Mapped[list] = mapped_column(nullable=False, default=list)
+    # Closed by being absorbed into another ticket at the same site; it otherwise stays as it was
+    absorbed_into_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"),
+                                                               index=True)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -514,4 +519,95 @@ class TimeEntry(Base):
     source: Mapped[str] = mapped_column(String(10), default="manual", nullable=False)  # manual, timer, suggested
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+# Working together on tickets -----------------------------------------------------------------------
+
+class TicketEvent(Base):
+    """One line of a ticket's history: status changed, sent to someone, absorbed, part added…"""
+    __tablename__ = "ticket_events"
+    id: Mapped[uuid.UUID] = _uuid()
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False,
+                                                 index=True)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    actor_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    details: Mapped[dict] = mapped_column(nullable=False, default=dict)
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class TicketLink(Base):
+    """Two tickets that belong together: related, or one is a follow-up of the other."""
+    __tablename__ = "ticket_links"
+    __table_args__ = (UniqueConstraint("from_id", "to_id"),)
+    id: Mapped[uuid.UUID] = _uuid()
+    from_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    to_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="related", nullable=False)  # related, follow_up
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class TicketFollower(Base):
+    """Someone who gets told about changes to a ticket."""
+    __tablename__ = "ticket_followers"
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+                                               index=True)
+    created_at: Mapped[datetime] = _now()
+
+
+class Notification(Base):
+    """A line in someone's inbox (and a phone notification)."""
+    __tablename__ = "notifications"
+    id: Mapped[uuid.UUID] = _uuid()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    actor_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    # Reminders use it so the same one isn't sent twice ("due_today:<ticket>:<day>:<user>")
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+    created_at: Mapped[datetime] = _now()
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rev: Mapped[int] = _rev()
+
+
+class TicketTemplate(Base):
+    """A common job to start new tickets from."""
+    __tablename__ = "ticket_templates"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    priority: Mapped[str] = mapped_column(String(10), default="normal", nullable=False)
+    tags: Mapped[list] = mapped_column(nullable=False, default=list)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class RecurringTicket(Base):
+    """Makes a ticket every so often, e.g. a yearly inspection at a site."""
+    __tablename__ = "recurring_tickets"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    priority: Mapped[str] = mapped_column(String(10), default="normal", nullable=False)
+    tags: Mapped[list] = mapped_column(nullable=False, default=list)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"))
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    every: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    unit: Mapped[str] = mapped_column(String(10), default="month", nullable=False)  # day, week, month, year
+    next_on: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _now()
     rev: Mapped[int] = _rev()

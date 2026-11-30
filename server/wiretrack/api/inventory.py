@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import audit, config, vault
+from .. import activity, audit, config, vault
 from ..auth import Caller, client_ip, now, requires
 from ..db import DB
 from ..errors import ApiError, bad_request, conflict, not_found
@@ -542,6 +542,8 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
         target.site_id = t.site_id or target.site_id
         t.updated_at = now()
         _event(s, target, c, "allocated", ticket=t.number, quantity=target.quantity, unit=target.unit, note=body.note)
+        activity.event(s, t, c.user, "part", item_id=str(target.id), name=target.name,
+                       amount=f"{target.quantity:g} {target.unit}", how="allocated")
     elif body.action == "install":
         site = s.get(Site, body.site_id) if body.site_id else None
         if body.site_id and site is None:
@@ -559,6 +561,10 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
         where = s.get(Site, target.site_id).name if target.site_id else None
         _event(s, target, c, "installed", site=where, spot=target.install_location,
                ticket=t.number if t else None, quantity=target.quantity, unit=target.unit, note=body.note)
+        if t is not None:
+            activity.event(s, t, c.user, "part", item_id=str(target.id), name=target.name,
+                           amount=f"{target.quantity:g} {target.unit}", how="installed",
+                           spot=target.install_location or None)
     elif body.action == "move":
         place = s.get(StockPlace, body.stock_place_id) if body.stock_place_id else None
         if place is None:

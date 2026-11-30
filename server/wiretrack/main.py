@@ -11,18 +11,46 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import bootstrap, config, db, home, web
-from .api import admin, auth_routes, checklists, inventory, me, media, prefs, system, time, work
+from .api import (
+    admin,
+    auth_routes,
+    checklists,
+    collab,
+    inbox,
+    inventory,
+    me,
+    media,
+    prefs,
+    system,
+    templates,
+    time,
+    work,
+)
 
 log = logging.getLogger("wiretrack")
 
 
 def _housekeeping(stop: threading.Event) -> None:
-    while not stop.wait(3600):
+    """Every 10 minutes: recurring tickets and due reminders; every hour: old sessions and records."""
+    from .api.templates import run_due
+    rounds = 0
+    if stop.wait(60):  # let the server finish starting first
+        return
+    while True:
         try:
             with db.session() as s:
-                bootstrap.cleanup(s)
+                run_due(s)
         except Exception:
-            log.exception("Housekeeping failed")
+            log.exception("Recurring tickets and reminders failed")
+        if rounds % 6 == 0:
+            try:
+                with db.session() as s:
+                    bootstrap.cleanup(s)
+            except Exception:
+                log.exception("Housekeeping failed")
+        rounds += 1
+        if stop.wait(600):
+            return
 
 
 @asynccontextmanager
@@ -39,7 +67,8 @@ def create_app() -> FastAPI:
     app = FastAPI(title="WireTrack", version=config.VERSION, lifespan=lifespan, docs_url="/api/docs",
                   redoc_url=None, openapi_url="/api/openapi.json")
     for r in (home.router, auth_routes.router, me.router, admin.router, work.router, media.router,
-              system.router, inventory.router, checklists.router, time.router, prefs.router, web.router):
+              system.router, inventory.router, checklists.router, time.router, prefs.router, web.router,
+              collab.router, inbox.router, templates.router):
         app.include_router(r)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
