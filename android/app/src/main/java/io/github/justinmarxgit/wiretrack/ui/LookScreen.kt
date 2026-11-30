@@ -71,7 +71,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
     if (importing) {
         var text by remember { mutableStateOf("") }
         AlertDialog(properties = keepOpen, onDismissRequest = { importing = false }, title = { Text("Use a shared look") },
-            text = { OutlinedTextField(text, { text = it }, label = { Text("Paste the look here") }, minLines = 4) },
+            text = { LongTextField(text, { text = it }, label = "Paste the look here", minLines = 4) },
             confirmButton = {
                 TextButton(onClick = {
                     runCatching { app.looks.importLook(text) }
@@ -165,6 +165,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         ToggleRow("Photos in inventory lists", look.photosInLists) { set { copy(photosInLists = it) } }
         ToggleRow("Site on ticket cards", look.ticketCardSite) { set { copy(ticketCardSite = it) } }
         ToggleRow("Who it's assigned to on ticket cards", look.ticketCardAssignee) { set { copy(ticketCardAssignee = it) } }
+        ToggleRow("PDF scroll bar on the left", look.scrollbarLeft) { set { copy(scrollbarLeft = it) } }
 
         HorizontalDivider()
         Text("Share and reset", style = MaterialTheme.typography.titleSmall)

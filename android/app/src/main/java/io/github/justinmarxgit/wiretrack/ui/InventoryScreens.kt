@@ -718,9 +718,8 @@ fun ConfigEditor(app: WireTrackApp, itemId: String, existing: ItemConfig?, onDis
                 DraftHint(restored) { name = existing?.name ?: ""; body = existing?.body ?: ""; note = ""; clearDraft() }
                 if (existing == null) Field(name, { name = it }, "Name", supporting = "e.g. Inverter settings, Router backup")
                 // A fixed height that scrolls inside, so long settings never push Save off the screen
-                OutlinedTextField(body, { body = it }, label = { Text("Settings (text)") }, minLines = 6, maxLines = 12,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
+                LongTextField(body, { body = it }, label = "Settings (text)", minLines = 6, maxHeight = 300.dp,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
                 Field(note, { note = it }, "What changed (optional)")
                 if (existing == null || existing.kind == "file") SecondButton(if (busy) "Uploading…" else "Or upload a file instead", {
                     pickFile.launch(arrayOf("*/*"))

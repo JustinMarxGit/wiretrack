@@ -339,8 +339,7 @@ fun TodoDialog(app: WireTrackApp, todo: Todo?, presetTicket: Ticket?, presetDay:
                     modifier = Modifier.clickable { pickingSite = true })
                 ListItem(headlineContent = { Text(ticket?.let { "${it.number} ${it.title}" } ?: "No ticket") },
                     supportingContent = { Text("For which ticket (tap to choose)") }, modifier = Modifier.clickable { pickingTicket = true })
-                OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, minLines = 2, maxLines = 8,
-                    modifier = Modifier.fillMaxWidth())
+                LongTextField(note, { note = it }, label = "Note (optional)", minLines = 2)
                 if (todo != null) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Done", Modifier.weight(1f)); Switch(done, { done = it })
                 }

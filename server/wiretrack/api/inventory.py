@@ -855,6 +855,21 @@ def upload_document(item_id: uuid.UUID, c: Editor, request: Request, s: DB, file
     return document_json(d, item.id)
 
 
+@router.get("/documents/{doc_id}/text")
+def document_text(doc_id: uuid.UUID, c: Viewer, s: DB):
+    """The text of a PDF document, page by page, so it can be copied on the phone."""
+    from ..report import pdf_text
+    d = s.get(ItemDocument, doc_id)
+    if d is None:
+        raise not_found("That document")
+    if d.content_type != "application/pdf":
+        raise bad_request("Only PDFs have pages of text.")
+    path = config.MEDIA_DIR / d.path
+    if not path.is_file():
+        raise ApiError(503, "storage_unavailable", "The file isn't reachable (is the NAS connected?).")
+    return {"pages": pdf_text(path)}
+
+
 @router.get("/documents/{doc_id}/file")
 def document_file(doc_id: uuid.UUID, c: Viewer, s: DB):
     d = s.get(ItemDocument, doc_id)

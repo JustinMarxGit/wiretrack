@@ -274,8 +274,8 @@ private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?
         }
         else -> {
             var text by remember(row.key) { mutableStateOf(current) }
-            OutlinedTextField(text, { text = it; onChange(if (it.isBlank()) JsonNull else JsonPrimitive(it), 800) },
-                label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+            LongTextField(text, { text = it; onChange(if (it.isBlank()) JsonNull else JsonPrimitive(it), 800) },
+                label = label, minLines = 1, maxHeight = 200.dp)
         }
     }
 }

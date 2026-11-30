@@ -1,5 +1,7 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.composed
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -185,10 +187,70 @@ val keepOpen = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside
 /** "Your unsaved text is back", with a way to start over. */
 @Composable
 fun DraftHint(shown: Boolean, onDiscard: () -> Unit) {
-    if (!shown) return
+    var gone by remember { mutableStateOf(false) }
+    if (!shown || gone) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Your unsaved text from last time is back.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-        androidx.compose.material3.TextButton(onClick = onDiscard) { Text("Start over") }
+        androidx.compose.material3.TextButton(onClick = { gone = true; onDiscard() }) { Text("Start over") }
     }
+}
+
+/**
+ * A stripe on the right while something scrolls: how far down you are and how much there is.
+ * Put it before verticalScroll, so it stays put while the content moves.
+ */
+fun Modifier.scrollbar(state: androidx.compose.foundation.ScrollState, color: androidx.compose.ui.graphics.Color,
+                       width: androidx.compose.ui.unit.Dp = 4.dp, inset: androidx.compose.ui.unit.Dp = 0.dp): Modifier =
+    composed {
+        // Always there when the text is longer than the box; stronger while scrolling
+        val alpha by androidx.compose.animation.core.animateFloatAsState(if (state.isScrollInProgress) 0.9f else 0.4f,
+            label = "scrollbar")
+        drawWithContent {
+            drawContent()
+            if (state.maxValue > 0 && state.maxValue != Int.MAX_VALUE) {
+                val view = size.height
+                val bar = (view * view / (view + state.maxValue)).coerceAtLeast(24.dp.toPx())
+                val y = (view - bar) * state.value / state.maxValue
+                val w = width.toPx()
+                drawRoundRect(color.copy(alpha = alpha), topLeft = androidx.compose.ui.geometry.Offset(size.width + inset.toPx() - w, y),
+                    size = androidx.compose.ui.geometry.Size(w, bar), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2))
+            }
+        }
+    }
+
+/**
+ * A text box for longer text: outlined like the others, a fixed most-height, the text scrolls inside it, and a stripe
+ * on the right shows where you are.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LongTextField(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, label: String? = null,
+                  placeholder: String? = null, minLines: Int = 3, maxHeight: androidx.compose.ui.unit.Dp = 240.dp,
+                  textStyle: androidx.compose.ui.text.TextStyle? = null) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val scroll = rememberScrollState()
+    val colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors()
+    val stripe = MaterialTheme.colorScheme.primary
+    androidx.compose.foundation.text.BasicTextField(
+        value = value, onValueChange = onChange, modifier = modifier.fillMaxWidth(), minLines = minLines,
+        textStyle = (textStyle ?: MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+        interactionSource = interaction,
+        decorationBox = { inner ->
+            androidx.compose.material3.OutlinedTextFieldDefaults.DecorationBox(
+                value = value,
+                innerTextField = {
+                    Box(Modifier.heightIn(max = maxHeight).scrollbar(scroll, stripe, inset = 10.dp).verticalScroll(scroll)) { inner() }
+                },
+                enabled = true, singleLine = false, visualTransformation = VisualTransformation.None,
+                interactionSource = interaction, colors = colors,
+                label = label?.let { { Text(it) } }, placeholder = placeholder?.let { { Text(it) } },
+                container = {
+                    androidx.compose.material3.OutlinedTextFieldDefaults.Container(enabled = true, isError = false,
+                        interactionSource = interaction, colors = colors)
+                },
+            )
+        },
+    )
 }

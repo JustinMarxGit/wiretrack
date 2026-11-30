@@ -39,6 +39,8 @@ data class Look(
     val photosInLists: Boolean = true,
     val ticketCardSite: Boolean = true,
     val ticketCardAssignee: Boolean = true,
+    /** The PDF scroll bar on the left instead of the right (handy for left-handed use) */
+    val scrollbarLeft: Boolean = false,
 ) {
     companion object {
         val DEFAULT_TABS = listOf("tickets", "inventory", "sites", "plan", "time", "more")

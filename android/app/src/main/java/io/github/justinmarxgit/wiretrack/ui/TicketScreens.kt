@@ -420,8 +420,7 @@ fun NewTicketScreen(app: WireTrackApp, presetSite: Site?, onCreated: (String) ->
         }
         DraftHint(restored) { title = ""; description = ""; Drafts.clear("ticket:new:title", "ticket:new:description") }
         Field(title, { title = it; error = null }, "Title", supporting = "Short, e.g. \"DB board tripping\"")
-        OutlinedTextField(description, { description = it }, label = { Text("Description") },
-            minLines = 3, modifier = Modifier.fillMaxWidth())
+        LongTextField(description, { description = it }, label = "Description")
         Text("Site", style = MaterialTheme.typography.titleSmall)
         ListItem(
             headlineContent = { Text(site?.name ?: "No site") },
@@ -560,6 +559,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var linking by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
     var summary by remember { mutableStateOf(false) }
+    var mergingInto by remember { mutableStateOf(false) }
     var planning by remember { mutableStateOf(false) }
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
@@ -603,6 +603,9 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     if (linking && t != null) LinkDialog(app, t, onDismiss = { linking = false }) { linking = false; reload++ }
     if (reporting && t != null) ReportDialog(app, t, open, onDismiss = { reporting = false })
     if (summary) SummaryDialog(app, id, onDismiss = { summary = false })
+    if (mergingInto && t != null) MergeIntoDialog(app, t, onDismiss = { mergingInto = false }) { main ->
+        mergingInto = false; open(Sub.Ticket(main.id))
+    }
     if (planning && t != null) TodoDialog(app, null, t, onDismiss = { planning = false }) { planning = false; reload++ }
 
     Page(t?.number ?: "Ticket", onBack = onBack, actions = {
@@ -621,6 +624,8 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                         DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; editing = true })
                         if (t.absorbedInto == null) DropdownMenuItem(text = { Text("Absorb tickets…") },
                             onClick = { menu = false; absorbing = true })
+                        if (t.absorbedInto == null) DropdownMenuItem(text = { Text("Merge into another ticket…") },
+                            onClick = { menu = false; mergingInto = true })
                         DropdownMenuItem(text = { Text("Link a ticket…") }, onClick = { menu = false; linking = true })
                     }
                     DropdownMenuItem(text = { Text("Summary") }, onClick = { menu = false; summary = true })
@@ -870,8 +875,7 @@ private fun EditTicketDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit
                 DraftHint(restored) { title = t.title; description = t.description
                     Drafts.clear("ticket:${t.id}:title", "ticket:${t.id}:description") }
                 Field(title, { title = it }, "Title")
-                OutlinedTextField(description, { description = it }, label = { Text("Description") }, minLines = 3,
-                    modifier = Modifier.fillMaxWidth())
+                LongTextField(description, { description = it }, label = "Description")
                 PriorityPicker(priority) { priority = it }
                 TextButton(onClick = { picking = true }) { Text("Site: ${site?.name ?: "none"}") }
                 Text("Due", style = MaterialTheme.typography.titleSmall)

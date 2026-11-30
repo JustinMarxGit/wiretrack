@@ -212,3 +212,14 @@ def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: 
     pdf.set_text_color(120, 120, 120)
     pdf.cell(0, 6, clean(f"Made {datetime.now(_tz()):%d %b %Y %H:%M} with WireTrack"), new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())
+
+
+def pdf_text(data_or_path) -> list[str]:
+    """The text on each page of a PDF, for copying. Scanned pages (only pictures) come back empty."""
+    from pypdf import PdfReader
+    try:
+        reader = PdfReader(data_or_path if not isinstance(data_or_path, bytes) else io.BytesIO(data_or_path))
+        return [(page.extract_text() or "").strip() for page in reader.pages[:500]]
+    except Exception:
+        log.warning("Couldn't read the text of a PDF", exc_info=True)
+        return []

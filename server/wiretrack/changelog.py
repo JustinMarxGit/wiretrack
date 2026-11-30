@@ -5,6 +5,18 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.6.1",
+        "title": "PDFs: jump to a page, copy text, snip; scroll stripes",
+        "items": [
+            "PDFs have a scroll bar you can drag (on the right; Look and layout can put it on the left), and tapping "
+            "the page counter jumps to any page.",
+            "Copy text from a PDF: Copy text shows the page's text to select or copy (scanned pages have none).",
+            "Snip: drag a box over part of a PDF page (any size) and attach it as a photo to a ticket or an item.",
+            "Longer text boxes (notes, descriptions, configurations) show a stripe on the right while you scroll.",
+            "Merge into another ticket (⋮ menu): the ticket you're in is absorbed by the one you pick at the same site.",
+        ],
+    },
+    {
         "version": "0.6.0",
         "title": "Working together, your plan, better photos and PDFs",
         "items": [

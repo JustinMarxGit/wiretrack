@@ -222,7 +222,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
             m.tags.filter { it !in tags }.take(8).forEach { t -> FilterChip(false, { tags.add(t) }, { Text(t) }) }
         }
         Field(newTag, { newTag = it }, "Add a tag", done = { if (newTag.isNotBlank()) { tags.add(newTag.trim()); newTag = "" } })
-        OutlinedTextField(notes, { notes = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        LongTextField(notes, { notes = it }, label = "Notes", minLines = 2)
         ErrorBox(error)
         BigButton(if (id == null) "Add to inventory" else "Save", {
             busy = true; error = null

@@ -214,8 +214,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
                 catch (e: Exception) { error = "No maps app is installed." }
             }, modifier = Modifier.weight(1f))
         }
-        OutlinedTextField(notes, { notes = it }, label = { Text("Notes (gate code, where the DB board is…)") }, minLines = 2,
-            modifier = Modifier.fillMaxWidth())
+        LongTextField(notes, { notes = it }, label = "Notes (gate code, where the DB board is…)", minLines = 2)
 
         // Picking the place in Google Maps or Waze: they share it back to WireTrack
         SecondButton("Find in Google Maps or Waze", {

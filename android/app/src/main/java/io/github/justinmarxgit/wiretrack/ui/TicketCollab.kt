@@ -129,8 +129,7 @@ fun SendDialog(app: WireTrackApp, ticketIds: List<String>, title: String, onDism
                         leadingContent = { androidx.compose.material3.RadioButton(selected = to == p, onClick = { to = p }) },
                         modifier = Modifier.clickable { to = p })
                 }
-                OutlinedTextField(message, { message = it }, label = { Text("Message (optional)") }, minLines = 2,
-                    modifier = Modifier.fillMaxWidth())
+                LongTextField(message, { message = it }, label = "Message (optional)", minLines = 2)
                 ErrorBox(error)
             }
         },
@@ -199,6 +198,57 @@ fun AbsorbDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit, onDone: ()
                     try { app.api.absorb(t.id, chosen.toList()); onDone() } catch (e: Exception) { error = e.friendly(); busy = false }
                 }
             }) { Text(if (chosen.size > 1) "Absorb ${chosen.size}" else "Absorb") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+/** The other way round: this ticket goes into another one at the same site (which absorbs it). */
+@Composable
+fun MergeIntoDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit, onDone: (Ticket) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<Ticket>?>(null) }
+    var chosen by remember { mutableStateOf<Ticket?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val site = t.site
+    LaunchedEffect(t.id) {
+        if (site != null) list = runCatching { app.api.tickets(open = true, siteId = site.id) }.getOrElse {
+            error = it.friendly(); emptyList() }.filter { it.id != t.id && it.absorbedInto == null }
+    }
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Merge ${t.number} into…") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (site == null) {
+                    NoteBox("Only tickets at a site can be merged. Give this ticket a site first (Edit).")
+                } else if (t.absorbed.isNotEmpty()) {
+                    NoteBox("This ticket has absorbed others. Separate those first, or absorb this ticket's way instead.")
+                } else {
+                    Muted("Open tickets at ${site.name}. The one you pick absorbs ${t.number}: this ticket closes, " +
+                        "stays exactly as it is, and both link to each other.")
+                    val l = list
+                    if (l == null && error == null) Loading()
+                    if (l != null && l.isEmpty()) Muted("No other open tickets at this site.")
+                    l?.forEach { o ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { chosen = o }) {
+                            androidx.compose.material3.RadioButton(chosen?.id == o.id, { chosen = o })
+                            Column {
+                                Text(o.number, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(o.title)
+                            }
+                        }
+                    }
+                }
+                ErrorBox(error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = chosen != null && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { val main = app.api.absorb(chosen!!.id, listOf(t.id)); onDone(main) }
+                    catch (e: Exception) { error = e.friendly(); busy = false }
+                }
+            }) { Text("Merge") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
@@ -379,7 +429,7 @@ private fun EditNoteDialog(app: WireTrackApp, n: Note, onDismiss: () -> Unit, on
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DraftHint(restored) { text = n.body; Drafts.clear("note-edit:${n.id}") }
-                OutlinedTextField(text, { text = it }, minLines = 4, maxLines = 12, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
+                LongTextField(text, { text = it }, minLines = 4, maxHeight = 300.dp)
                 if (confirmDelete) Text("Delete this note for everyone? This can't be undone.", color = MaterialTheme.colorScheme.error)
                 ErrorBox(error)
             }
@@ -415,8 +465,8 @@ fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdd
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DraftHint(restored) { text = ""; Drafts.clear("note:$ticketId") }
-                OutlinedTextField(text, { text = it }, minLines = 4, maxLines = 12, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    placeholder = { Text("What was found, done or needed. @name tells someone.") })
+                LongTextField(text, { text = it }, minLines = 4, maxHeight = 300.dp,
+                    placeholder = "What was found, done or needed. @name tells someone.")
                 if (!matches.isNullOrEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     matches.forEach { p ->
                         FilterChip(false, { text = text.dropLast(typing.length) + p.username + " " }, { Text("@${p.username}") })
@@ -702,8 +752,7 @@ private fun TemplateDialog(app: WireTrackApp, t: TicketTemplate?, onDismiss: () 
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field(name, { name = it }, "Name", supporting = "e.g. COC inspection")
                 Field(title, { title = it }, "Ticket title")
-                OutlinedTextField(description, { description = it }, label = { Text("Description") }, minLines = 3,
-                    modifier = Modifier.fillMaxWidth())
+                LongTextField(description, { description = it }, label = "Description")
                 PriorityPicker(priority) { priority = it }
                 TagsField(app, tags) { tags = it }
                 ErrorBox(error)
@@ -786,8 +835,7 @@ private fun RecurringDialog(app: WireTrackApp, r: RecurringRule?, onDismiss: () 
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field(name, { name = it }, "Name", supporting = "e.g. Yearly DB inspection")
                 Field(title, { title = it }, "Ticket title")
-                OutlinedTextField(description, { description = it }, label = { Text("Description") }, minLines = 2,
-                    modifier = Modifier.fillMaxWidth())
+                LongTextField(description, { description = it }, label = "Description", minLines = 2)
                 PriorityPicker(priority) { priority = it }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Every")

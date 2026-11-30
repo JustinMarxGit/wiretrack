@@ -375,3 +375,10 @@ def job_report(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos:
     pdf = report.build(s, t, status_label(s, t.status), photos=photos, notes=notes)
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="job-{t.number}.pdf"'})
+
+
+@router.get("/tickets/{ticket_id}/report.txt")
+def job_report_text(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos: bool = True, notes: bool = True):
+    """The job report's text, page by page, for copying on the phone."""
+    t = _ticket(s, c, ticket_id)
+    return {"pages": report.pdf_text(report.build(s, t, status_label(s, t.status), photos=False, notes=notes))}

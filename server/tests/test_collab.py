@@ -218,3 +218,20 @@ def test_notes_with_parts_show_the_part(client, boss):
     client.post(f"/api/items/{item['id']}/action", headers=boss,
                 json={"action": "allocate", "ticket_id": t["id"], "quantity": 5})
     assert len(client.get(f"/api/tickets/{t['id']}", headers=boss).json()["notes_list"]) == 1
+
+
+def test_pdf_text_for_copying(client, boss):
+    from fpdf import FPDF
+    pdf = FPDF()
+    for i in (1, 2):
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 12)
+        pdf.cell(0, 10, f"Torque setting page {i}: 2.5 Nm")
+    item = client.post("/api/items", headers=boss, json={"name": "Inverter"}).json()
+    doc = client.post(f"/api/items/{item['id']}/documents", headers=boss, data={"title": "Manual"},
+                      files={"file": ("m.pdf", bytes(pdf.output()), "application/pdf")}).json()
+    pages = client.get(f"/api/documents/{doc['id']}/text", headers=boss).json()["pages"]
+    assert pages == ["Torque setting page 1: 2.5 Nm", "Torque setting page 2: 2.5 Nm"]
+    t = _ticket(client, boss, title="Board swap")
+    text = client.get(f"/api/tickets/{t['id']}/report.txt", headers=boss).json()["pages"]
+    assert "Board swap" in text[0]

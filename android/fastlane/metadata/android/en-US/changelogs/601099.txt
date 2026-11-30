@@ -1,0 +1,3 @@
+• PDFs: draggable scroll bar (left or right), jump to a page, copy text, snip a part onto a ticket or item
+• Scroll stripes in longer text boxes
+• Merge the ticket you're in into another ticket at the same site

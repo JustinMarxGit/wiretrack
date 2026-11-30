@@ -11,3 +11,4 @@ cryptography>=43
 python-multipart>=0.0.9
 Pillow>=11
 fpdf2>=2.8,<3
+pypdf>=5,<7
