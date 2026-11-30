@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: OCR
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr
       - name: Python packages
         run: pip install -r requirements.txt pytest ruff shellcheck-py
       - name: Tests

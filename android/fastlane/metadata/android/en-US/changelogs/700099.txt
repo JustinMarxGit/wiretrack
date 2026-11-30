@@ -1,0 +1,3 @@
+• Select text on PDFs by press and drag (scanned PDFs too, read in the background)
+• Snips: adjustable box, the page you're on, any height up to the whole PDF
+• Zoom while drawing; long-press to delete items (admins); a plain, quick map

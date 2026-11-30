@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import activity, audit, config, vault
+from .. import activity, audit, config, pdfwords, vault
 from ..auth import Caller, client_ip, now, requires
 from ..db import DB
 from ..errors import ApiError, bad_request, conflict, not_found
@@ -492,6 +492,7 @@ def delete_item(item_id: uuid.UUID, c: requires("inventory.delete"), request: Re
             (root / cfg.path).unlink(missing_ok=True)
     for d in docs:
         (root / d.path).unlink(missing_ok=True)
+        pdfwords.sidecar(root / d.path).unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -852,6 +853,8 @@ def upload_document(item_id: uuid.UUID, c: Editor, request: Request, s: DB, file
                  title=d.title, size=size)
     s.flush()
     s.refresh(d)
+    if ctype == "application/pdf":
+        pdfwords.queue(d.id, root / rel)  # word positions and OCR, in the background
     return document_json(d, item.id)
 
 
@@ -867,7 +870,29 @@ def document_text(doc_id: uuid.UUID, c: Viewer, s: DB):
     path = config.MEDIA_DIR / d.path
     if not path.is_file():
         raise ApiError(503, "storage_unavailable", "The file isn't reachable (is the NAS connected?).")
-    return {"pages": pdf_text(path)}
+    pages = pdf_text(path)
+    # Scanned pages have no text of their own; use what OCR read, when it's done
+    if any(not p for p in pages):
+        words = pdfwords.status(d.id, path)
+        for n, page in enumerate(words["pages"][:len(pages)]):
+            if not pages[n]:
+                pages[n] = pdfwords.page_text(page)
+    return {"pages": pages}
+
+
+@router.get("/documents/{doc_id}/words")
+def document_words(doc_id: uuid.UUID, c: Viewer, s: DB):
+    """Where each word is on each page, for selecting text on the phone. Worked out in the background after an
+    upload (with OCR for scanned pages); until then the status is "working"."""
+    d = s.get(ItemDocument, doc_id)
+    if d is None:
+        raise not_found("That document")
+    if d.content_type != "application/pdf":
+        raise bad_request("Only PDFs have pages of text.")
+    path = config.MEDIA_DIR / d.path
+    if not path.is_file():
+        raise ApiError(503, "storage_unavailable", "The file isn't reachable (is the NAS connected?).")
+    return pdfwords.status(d.id, path)
 
 
 @router.get("/documents/{doc_id}/file")
@@ -901,4 +926,5 @@ def delete_document(doc_id: uuid.UUID, c: Editor, request: Request, s: DB):
     s.delete(d)
     s.flush()
     (config.MEDIA_DIR / d.path).unlink(missing_ok=True)
+    pdfwords.sidecar(config.MEDIA_DIR / d.path).unlink(missing_ok=True)
     return {"ok": True}

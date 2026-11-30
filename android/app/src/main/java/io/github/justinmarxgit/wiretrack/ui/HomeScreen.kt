@@ -248,7 +248,8 @@ fun HomeScreen(app: WireTrackApp) {
             holder.SaveableStateProvider("tab:${tab.key}") { when (tab) {
                 Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
                 Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
-                Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true, open = { stack.add(it) })
+                Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true,
+                    canDelete = me?.can("inventory.delete") == true, open = { stack.add(it) })
                 Tab.Sites -> SitesTab(app, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) })
                 Tab.Plan -> PlanTab(app, open = { stack.add(it) })
                 Tab.Time -> if (me?.can("time.track") == false) NoAccess(tab)

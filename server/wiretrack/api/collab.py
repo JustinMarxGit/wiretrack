@@ -432,6 +432,15 @@ def reset_jobcard(ticket_id: uuid.UUID, c: requires("tickets.edit"), s: DB):
     return get_jobcard(ticket_id, c, s)
 
 
+@router.get("/tickets/{ticket_id}/report.words")
+def job_report_words(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB):
+    """Where each word is on the job report's pages, for selecting text on the phone."""
+    from .. import pdfwords
+    t = _ticket(s, c, ticket_id)
+    pdf = report.build(s, t, status_label(s, t.status), photos=True, notes=True, card=report.card_for(t))
+    return {"status": "ready", "pages": pdfwords.extract(bytes(pdf), ocr=False)}
+
+
 @router.get("/tickets/{ticket_id}/report.txt")
 def job_report_text(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos: bool = True, notes: bool = True):
     """The job report's text, page by page, for copying on the phone."""

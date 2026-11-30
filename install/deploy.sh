@@ -7,6 +7,12 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 APP=/opt/wiretrack
 VENV=$APP/.venv
 
+# OCR for scanned PDFs (older installs didn't have it); WireTrack works without it if this fails
+if ! command -v tesseract >/dev/null && command -v apt-get >/dev/null; then
+    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tesseract-ocr; } >/dev/null 2>&1 ||
+        echo "Couldn't install tesseract-ocr; scanned PDFs won't have selectable text" >&2
+fi
+
 [[ -d $VENV ]] || python3 -m venv "$VENV"
 "$VENV/bin/pip" install --quiet --upgrade pip
 "$VENV/bin/pip" install --quiet -r "$APP/server/requirements.txt"

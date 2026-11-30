@@ -7,9 +7,12 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Point
+import android.graphics.PointF
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
+import android.view.MotionEvent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
@@ -42,7 +46,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,61 +64,151 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.osmdroid.config.Configuration
-import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.MapEventsOverlay
-import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
+import org.osmdroid.views.overlay.TilesOverlay
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 import java.io.File
 import java.util.UUID
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.ln
 
 private const val AMBER = 0xFFE8A10F.toInt()
 private const val INK = 0xFF1D1D1B.toInt()
-private const val SELECTED = 0xFF8A5A00.toInt()
+private const val WHITE = 0xFFFFFFFF.toInt()
 
-/** A map pin drawn in code: amber teardrop, darker when selected, numbered in route mode. */
-private fun pin(context: Context, color: Int, label: String?): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val w = (34 * d).toInt()
-    val h = (44 * d).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val c = Canvas(bmp)
-    val r = w / 2f - 2 * d
-    val cx = w / 2f
-    val cy = r + 2 * d
-    // A teardrop: the circle plus a point below it, joined into one outline
-    val shape = Path().apply {
-        addCircle(cx, cy, r, Path.Direction.CW)
-        op(Path().apply {
-            moveTo(cx - r * 0.72f, cy + r * 0.69f)
-            lineTo(cx, h - 2 * d)
-            lineTo(cx + r * 0.72f, cy + r * 0.69f)
-            close()
-        }, Path.Op.UNION)
-    }
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.color = color }
-    c.drawPath(shape, paint)
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 2 * d
-    paint.color = 0xFFFFFFFF.toInt()
-    c.drawPath(shape, paint)
-    paint.style = Paint.Style.FILL
-    if (label != null) {
-        paint.color = 0xFFFFFFFF.toInt()
-        paint.textSize = 15 * d
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textAlign = Paint.Align.CENTER
-        c.drawText(label, cx, cy + paint.textSize / 3, paint)
+/**
+ * The plain look: OpenStreetMap's tiles in grey, faded on light, dimmed and inverted on dark, so the sites stand out
+ * and nothing else does.
+ */
+private fun plainTiles(dark: Boolean): ColorMatrixColorFilter {
+    val (r, g, b) = Triple(0.299f, 0.587f, 0.114f)
+    val m = if (dark) {
+        val k = -0.55f
+        floatArrayOf(r * k, g * k, b * k, 0f, 172f, r * k, g * k, b * k, 0f, 175f, r * k, g * k, b * k, 0f, 181f, 0f, 0f, 0f, 1f, 0f)
     } else {
-        paint.color = INK
-        c.drawCircle(cx, cy, r * 0.35f, paint)
+        val k = 0.5f
+        floatArrayOf(r * k, g * k, b * k, 0f, 125f, r * k, g * k, b * k, 0f, 125f, r * k, g * k, b * k, 0f, 128f, 0f, 0f, 0f, 1f, 0f)
     }
-    return BitmapDrawable(context.resources, bmp)
+    return ColorMatrixColorFilter(ColorMatrix(m))
+}
+
+/**
+ * Every site as a small dot, drawn in one go (no view or picture per site, so it stays quick with many sites).
+ * Dots that would overlap become one bigger dot with a count; tap it to zoom in. Names show when zoomed in.
+ */
+private class SitesOverlay(private val density: Float) : Overlay() {
+    var sites: List<Site> = emptyList()
+    var selected: String? = null
+    var route: List<String> = emptyList()
+    var dark = false
+    var onTap: (Site?) -> Unit = {}
+    var onLongPress: (GeoPoint) -> Unit = {}
+
+    private class Spot(val x: Float, val y: Float, val r: Float, val sites: List<Site>)
+    private var spots: List<Spot> = emptyList()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD; style = Paint.Style.STROKE }
+    private val pt = Point()
+
+    override fun draw(c: Canvas, map: MapView, shadow: Boolean) {
+        if (shadow) return
+        val proj = map.projection
+        val d = density
+        val cell = 40 * d
+        val zoom = map.zoomLevelDouble
+        val edge = if (dark) INK else WHITE
+        // Selected sites and route stops are always on their own; the rest join up when they'd overlap
+        val alone = route.toSet() + listOfNotNull(selected)
+        val groups = LinkedHashMap<Long, MutableList<Pair<Site, PointF>>>()
+        val single = mutableListOf<Pair<Site, PointF>>()
+        for (s in sites) {
+            proj.toPixels(GeoPoint(s.latitude!!, s.longitude!!), pt)
+            if (pt.x < -cell || pt.y < -cell || pt.x > c.width + cell || pt.y > c.height + cell) continue
+            val p = PointF(pt.x.toFloat(), pt.y.toFloat())
+            if (s.id in alone || zoom >= 17) single += s to p
+            else groups.getOrPut((floor(p.x / cell).toLong() shl 32) or (floor(p.y / cell).toLong() and 0xffffffffL)) { mutableListOf() } += s to p
+        }
+        val out = mutableListOf<Spot>()
+        ring.color = edge
+        for (g in groups.values) {
+            if (g.size == 1) { single += g[0]; continue }
+            val x = g.map { it.second.x }.average().toFloat(); val y = g.map { it.second.y }.average().toFloat()
+            val r = (11 + 3 * ln(g.size.toFloat())) * d
+            fill.color = AMBER; ring.strokeWidth = 2.5f * d
+            c.drawCircle(x, y, r, fill); c.drawCircle(x, y, r, ring)
+            text.color = INK; text.textSize = 12 * d
+            c.drawText("${g.size}", x, y + text.textSize / 3, text)
+            out += Spot(x, y, r, g.map { it.first })
+        }
+        val names = zoom >= 15
+        label.textSize = 12 * d; halo.textSize = 12 * d; halo.strokeWidth = 3 * d
+        label.color = if (dark) 0xFFEDEDED.toInt() else INK; halo.color = if (dark) INK else WHITE
+        // Plain dots first, then the selection and route on top
+        for ((s, p) in single.sortedBy { (it.first.id in alone) }) {
+            val stop = route.indexOf(s.id)
+            val chosen = s.id == selected
+            val r = when { stop >= 0 -> 11 * d; chosen -> 9 * d; else -> 6 * d }
+            fill.color = if (stop >= 0 || chosen) (if (dark) AMBER else INK) else AMBER
+            ring.strokeWidth = (if (chosen || stop >= 0) 3f else 2f) * d
+            ring.color = if (chosen && !dark) AMBER else edge
+            c.drawCircle(p.x, p.y, r, fill); c.drawCircle(p.x, p.y, r, ring)
+            if (stop >= 0) {
+                text.color = if (dark) INK else WHITE; text.textSize = 12 * d
+                c.drawText("${stop + 1}", p.x, p.y + text.textSize / 3, text)
+            }
+            if (names || chosen) {
+                c.drawText(s.name, p.x + r + 5 * d, p.y + label.textSize / 3, halo)
+                c.drawText(s.name, p.x + r + 5 * d, p.y + label.textSize / 3, label)
+            }
+            out += Spot(p.x, p.y, r, listOf(s))
+        }
+        spots = out
+    }
+
+    override fun onSingleTapConfirmed(e: MotionEvent, map: MapView): Boolean {
+        val reach = 18 * density
+        val hit = spots.filter { hypot(it.x - e.x, it.y - e.y) <= it.r + reach }.minByOrNull { hypot(it.x - e.x, it.y - e.y) }
+        when {
+            hit == null -> onTap(null)
+            hit.sites.size == 1 -> onTap(hit.sites[0])
+            else -> {
+                // A group: zoom in until it comes apart
+                val points = hit.sites.map { GeoPoint(it.latitude!!, it.longitude!!) }
+                val box = BoundingBox.fromGeoPoints(points)
+                if (box.latitudeSpan < 1e-5 && box.longitudeSpanWithDateLine < 1e-5)
+                    map.controller.animateTo(points[0], 18.0, 400L)
+                else map.zoomToBoundingBox(box.increaseByScale(1.6f), true, (48 * density).toInt(), 18.0, 400L)
+            }
+        }
+        return true
+    }
+
+    override fun onLongPress(e: MotionEvent, map: MapView): Boolean {
+        onLongPress(map.projection.fromPixels(e.x.toInt(), e.y.toInt()) as GeoPoint)
+        return true
+    }
+}
+
+/** Where the phone is: a plain blue dot. */
+private fun meDot(density: Float): Bitmap {
+    val size = (22 * density).toInt()
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.color = 0x332F80ED; c.drawCircle(size / 2f, size / 2f, size / 2f, p)
+    p.color = WHITE; c.drawCircle(size / 2f, size / 2f, 7 * density, p)
+    p.color = 0xFF2F80ED.toInt(); c.drawCircle(size / 2f, size / 2f, 5 * density, p)
+    return bmp
 }
 
 private fun hasLocationPermission(context: Context) =
@@ -133,8 +229,8 @@ fun openRoute(context: Context, stops: List<Site>) {
 }
 
 /**
- * Job sites as waypoints on an OpenStreetMap map. Tap a pin to select it, long-press the map to add
- * a site there, or plan a route: pick stops in order and hand them to Google Maps.
+ * Job sites on a plain map: a dot per site, nothing else in the way. Tap a dot to see the site, long-press the map
+ * to add a site there, or plan a route: pick stops in order and hand them to Google Maps.
  */
 @Composable
 fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub) -> Unit, reload: () -> Unit) {
@@ -145,7 +241,10 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
     val route = remember { mutableStateListOf<Site>() }
     var adding by remember { mutableStateOf<GeoPoint?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    val placed = sites.filter { it.latitude != null && it.longitude != null }
+    val placed = remember(sites) { sites.filter { it.latitude != null && it.longitude != null } }
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val prefs = remember { context.getSharedPreferences("map", Context.MODE_PRIVATE) }
+    var detailed by remember { mutableStateOf(prefs.getBoolean("detailed", false)) }
 
     val map = remember {
         Configuration.getInstance().apply {
@@ -153,17 +252,34 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
             // Tiles are cached in the app's own cache, no storage permission needed
             osmdroidBasePath = File(context.cacheDir, "osmdroid")
             osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
+            tileFileSystemCacheMaxBytes = 300L * 1024 * 1024
+            tileFileSystemCacheTrimBytes = 250L * 1024 * 1024
+            tileDownloadThreads = 4
+            tileFileSystemThreads = 4
+            cacheMapTileCount = 30
         }
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             isTilesScaledToDpi = true
+            isHorizontalMapRepetitionEnabled = false
+            isVerticalMapRepetitionEnabled = false
+            setScrollableAreaLimitLatitude(MapView.getTileSystem().maxLatitude, MapView.getTileSystem().minLatitude, 0)
             minZoomLevel = 3.0
             maxZoomLevel = 19.0
         }
     }
-    val myLocation = remember { MyLocationNewOverlay(GpsMyLocationProvider(context), map) }
+    val density = context.resources.displayMetrics.density
+    val dots = remember { SitesOverlay(density).also { map.overlays.add(it) } }
+    val myLocation = remember {
+        MyLocationNewOverlay(GpsMyLocationProvider(context), map).apply {
+            val dot = meDot(density)
+            setPersonIcon(dot); setDirectionIcon(dot)
+            setPersonAnchor(0.5f, 0.5f); setDirectionAnchor(0.5f, 0.5f)
+            isDrawAccuracyEnabled = false
+        }
+    }
 
     DisposableEffect(Unit) {
         map.onResume()
@@ -174,9 +290,17 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
         }
     }
 
+    // The look: plain (grey) or the full-colour map
+    LaunchedEffect(detailed, dark) {
+        map.overlayManager.tilesOverlay.setColorFilter(if (detailed) (if (dark) TilesOverlay.INVERT_COLORS else null) else plainTiles(dark))
+        map.overlayManager.tilesOverlay.loadingBackgroundColor = if (dark) 0xFF202124.toInt() else 0xFFEDEDED.toInt()
+        map.overlayManager.tilesOverlay.loadingLineColor = if (dark) 0xFF2A2B2E.toInt() else 0xFFE3E3E3.toInt()
+        map.invalidate()
+    }
+
     fun showMe() {
         myLocation.enableMyLocation()
-        if (!map.overlays.contains(myLocation)) map.overlays.add(myLocation)
+        if (!map.overlays.contains(myLocation)) map.overlays.add(0, myLocation)
         scope.launch {
             val loc = runCatching { currentLocation(context) }.getOrNull()
             if (loc == null) error = "Couldn't get your location. Is location turned on?"
@@ -192,7 +316,7 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
         when {
             placed.size > 1 -> map.post {
                 map.zoomToBoundingBox(BoundingBox.fromGeoPoints(placed.map { GeoPoint(it.latitude!!, it.longitude!!) })
-                    .increaseByScale(1.3f), false)
+                    .increaseByScale(1.8f), false)
             }
             placed.size == 1 -> { map.controller.setZoom(15.0); map.controller.setCenter(GeoPoint(placed[0].latitude!!, placed[0].longitude!!)) }
             hasLocationPermission(context) -> showMe()
@@ -200,43 +324,29 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
         }
         if (hasLocationPermission(context)) {
             myLocation.enableMyLocation()
-            map.overlays.add(myLocation)
+            map.overlays.add(0, myLocation)
         }
     }
 
-    // Pins follow the sites, the selection and the route
-    LaunchedEffect(placed, selected, routing, route.toList()) {
-        map.overlays.removeAll { it is Marker || it is MapEventsOverlay }
-        map.overlays.add(0, MapEventsOverlay(object : MapEventsReceiver {
-            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean { selected = null; return true }
-            override fun longPressHelper(p: GeoPoint): Boolean {
-                if (canEdit && !routing) adding = p
-                return true
+    // The dots follow the sites, the selection and the route (just a redraw, nothing is rebuilt)
+    SideEffect {
+        dots.sites = placed
+        dots.selected = selected?.id
+        dots.route = route.map { it.id }
+        dots.dark = dark
+        dots.onTap = { site ->
+            if (routing) {
+                if (site != null) {
+                    val stop = route.indexOfFirst { it.id == site.id }
+                    if (stop >= 0) route.removeAt(stop) else if (route.size < 10) route.add(site)
+                }
+            } else {
+                selected = site
+                // Keep the dot in view above the card that opens at the bottom
+                site?.let { map.controller.animateTo(GeoPoint(it.latitude!!, it.longitude!!)) }
             }
-        }))
-        placed.forEach { site ->
-            val stop = route.indexOfFirst { it.id == site.id }
-            map.overlays.add(Marker(map).apply {
-                position = GeoPoint(site.latitude!!, site.longitude!!)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                title = site.name
-                icon = when {
-                    routing && stop >= 0 -> pin(context, SELECTED, "${stop + 1}")
-                    selected?.id == site.id -> pin(context, SELECTED, null)
-                    else -> pin(context, AMBER, null)
-                }
-                setOnMarkerClickListener { _, _ ->
-                    if (routing) {
-                        if (stop >= 0) route.removeAt(stop) else if (route.size < 10) route.add(site)
-                    } else {
-                        selected = site
-                        // Keep the pin in view above the card that opens at the bottom
-                        map.controller.animateTo(position)
-                    }
-                    true
-                }
-            })
         }
+        dots.onLongPress = { p -> if (canEdit && !routing) adding = p }
         map.invalidate()
     }
 
@@ -253,8 +363,11 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
 
         Column(Modifier.align(Alignment.TopStart).padding(12.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = routing, onClick = { routing = !routing; route.clear(); selected = null },
+                val chip = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface)
+                FilterChip(selected = routing, onClick = { routing = !routing; route.clear(); selected = null }, colors = chip,
                     label = { Text(if (routing) "Planning a route" else "Plan a route") })
+                FilterChip(selected = detailed, onClick = { detailed = !detailed; prefs.edit().putBoolean("detailed", detailed).apply() },
+                    colors = chip, label = { Text("Detailed map") })
             }
             error?.let { Box(Modifier.padding(top = 8.dp)) { ErrorBox(it) } }
             if (placed.isEmpty()) Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
@@ -267,10 +380,12 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
         SmallFloatingActionButton(
             onClick = { if (hasLocationPermission(context)) showMe() else permission.launch(
                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
+            containerColor = MaterialTheme.colorScheme.surface,
             modifier = Modifier.align(Alignment.CenterEnd).padding(12.dp),
         ) { Icon(Icons.Outlined.MyLocation, "Where I am") }
 
         Text("© OpenStreetMap contributors", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 4.dp))
 
         val card = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 24.dp)

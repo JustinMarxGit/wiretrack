@@ -1,97 +1,173 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import io.github.justinmarxgit.wiretrack.ui.keepOpen
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Item
 import io.github.justinmarxgit.wiretrack.data.ItemDocument
 import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-@kotlinx.serialization.Serializable
+@Serializable
 data class PdfText(val pages: List<String> = emptyList())
+
+/** Where the words are on each page (worked out by the server, with OCR for scans). */
+@Serializable
+data class PdfWords(val status: String = "working", val pages: List<PdfWordPage> = emptyList())
+
+@Serializable
+data class PdfWordPage(val w: Float = 0f, val h: Float = 0f, val words: List<JsonArray> = emptyList())
+
+/** A word's box as fractions of its page (0..1 from the top left); words on one line share [line]. */
+private class Word(val x0: Float, val y0: Float, val x1: Float, val y1: Float, val text: String, val line: Int)
+
+private fun PdfWordPage.parsed(): List<Word> = words.mapNotNull { a ->
+    runCatching {
+        Word(a[0].jsonPrimitive.float, a[1].jsonPrimitive.float, a[2].jsonPrimitive.float, a[3].jsonPrimitive.float,
+            a[4].jsonPrimitive.content, a[5].jsonPrimitive.int)
+    }.getOrNull()
+}
+
+/** Selected words on one page, from word [a] to word [b] (either way round). */
+private data class Selection(val page: Int, val a: Int, val b: Int) {
+    val from get() = minOf(a, b)
+    val to get() = maxOf(a, b)
+}
+
+/** The word closest to a point on the page (x, y as fractions; ratio = page height / width). */
+private fun nearest(words: List<Word>, x: Float, y: Float, ratio: Float): Int {
+    var best = 0
+    var bestD = Float.MAX_VALUE
+    words.forEachIndexed { i, w ->
+        val dx = maxOf(w.x0 - x, 0f, x - w.x1)
+        val dy = maxOf(w.y0 - y, 0f, y - w.y1) * ratio * 2  // prefer staying on the same line
+        val d = dx * dx + dy * dy
+        if (d < bestD) { bestD = d; best = i }
+    }
+    return best
+}
+
+private fun textOf(words: List<Word>, from: Int, to: Int): String = buildString {
+    for (i in from..to) {
+        if (i > from) append(if (words[i].line != words[i - 1].line) "\n" else " ")
+        append(words[i].text)
+    }
+}
 
 /**
  * Draws PDF pages only when they come into view, a few at a time, and keeps the last few ready.
@@ -118,6 +194,22 @@ private class PdfPages(file: File, val width: Int) {
         }.also { cache.put(i, it) }
     }
 
+    /** Part of page [i] drawn [pageW] pixels wide: x and y from 0 to 1 across and down the page. */
+    suspend fun slice(i: Int, pageW: Float, x0: Float, y0: Float, x1: Float, y1: Float): Bitmap = lock.withLock {
+        withContext(thread) {
+            renderer.openPage(i).use { p ->
+                val pageH = pageW * p.height / p.width
+                val w = ((x1 - x0) * pageW).roundToInt().coerceAtLeast(1)
+                val h = ((y1 - y0) * pageH).roundToInt().coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                val m = Matrix().apply { setScale(pageW / p.width, pageH / p.height); postTranslate(-x0 * pageW, -y0 * pageH) }
+                p.render(bmp, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bmp
+            }
+        }
+    }
+
     /** On the drawing thread, so it waits for a page that's still being drawn. */
     fun close() = executor.execute {
         runCatching { renderer.close() }
@@ -133,15 +225,17 @@ private class PdfPages(file: File, val width: Int) {
 
 /**
  * PDFs open right here: scroll through the pages, pinch with two fingers (or double-tap) to zoom, drag sideways
- * when zoomed in. url: a PDF the server makes on request (a job report) instead of a stored document.
+ * when zoomed in, press and hold on text to select it. url: a PDF the server makes on request (a job report)
+ * instead of a stored document.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PdfScreen(app: WireTrackApp, docId: String, title: String, onBack: () -> Unit, url: String? = null) {
     val context = LocalContext.current
-    // Where the server reads out the text: a document, or the job report made on request
-    val textPath = if (url == null) "/api/documents/$docId/text"
-        else "/api" + url.substringAfter("/api").replace("/report.pdf", "/report.txt")
+    // Where the server reads out the text and the words' places: a document, or the job report made on request
+    val reportPath = url?.let { "/api" + it.substringAfter("/api").substringBefore("?") }
+    val textPath = reportPath?.replace("/report.pdf", "/report.txt") ?: "/api/documents/$docId/text"
+    val wordsPath = reportPath?.replace("/report.pdf", "/report.words") ?: "/api/documents/$docId/words"
     var file by remember { mutableStateOf<File?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(docId) {
@@ -187,15 +281,27 @@ fun PdfScreen(app: WireTrackApp, docId: String, title: String, onBack: () -> Uni
                     val doc = pages
                     DisposableEffect(doc) { onDispose { doc?.close() } }
                     if (doc == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    else Pages(app, doc, title, textPath)
+                    else Pages(app, doc, title, textPath, wordsPath)
                 }
             }
         }
     }
 }
 
+/** The page in the middle of the screen: the one being read (the top one is often only a sliver). */
+private fun centerPage(list: LazyListState): Int {
+    val info = list.layoutInfo
+    val middle = (info.viewportStartOffset + info.viewportEndOffset) / 2
+    val hit = info.visibleItemsInfo.firstOrNull { middle >= it.offset && middle < it.offset + it.size + 8 }
+        ?: info.visibleItemsInfo.maxByOrNull { item ->
+            minOf(item.offset + item.size, info.viewportEndOffset) - maxOf(item.offset, info.viewportStartOffset)
+        }
+    return (hit?.index ?: list.firstVisibleItemIndex) + 1
+}
+
 @Composable
-private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: String) {
+private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: String, wordsPath: String) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val look by app.looks.look.collectAsState()
@@ -205,8 +311,27 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
     var showText by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<Int?>(null) }
     var snipping by remember { mutableStateOf(false) }
-    val page by remember { derivedStateOf { list.firstVisibleItemIndex + 1 } }
-    if (snipping) { SnipPage(app, doc, page, title, onDone = { snipping = false }); return }
+    var selection by remember { mutableStateOf<Selection?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    val page by remember { derivedStateOf { centerPage(list) } }
+
+    // The words' places, for selecting: the server may still be reading a scan, so ask again for a while
+    var words by remember { mutableStateOf<List<List<Word>>?>(null) }
+    var wordsState by remember { mutableStateOf("working") }
+    LaunchedEffect(wordsPath) {
+        repeat(200) {
+            try {
+                val w = app.api.get<PdfWords>(wordsPath)
+                wordsState = w.status
+                if (w.status != "working") { words = w.pages.map { it.parsed() }; return@LaunchedEffect }
+            } catch (e: Exception) { wordsState = "offline" }
+            delay(3000)
+        }
+    }
+    LaunchedEffect(hint) { if (hint != null) { delay(3500); hint = null } }
+    BackHandler(enabled = selection != null) { selection = null }
+
+    if (snipping) { SnipPages(app, doc, page, title, onDone = { snipping = false }); return }
     if (choosing) GoToPage(page, doc.count, onDismiss = { choosing = false }) { p ->
         choosing = false; scope.launch { list.scrollToItem(p - 1) }
     }
@@ -227,25 +352,33 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
                                 scale = (scale * event.calculateZoom()).coerceIn(1f, 4f)
                                 shift = clampShift(shift + event.calculatePan().x)
                                 event.changes.forEach { it.consume() }
-                            } else if (scale > 1f) {
+                            } else if (scale > 1f && event.changes.none { it.isConsumed }) {
                                 shift = clampShift(shift + event.calculatePan().x)
                             }
                         } while (event.changes.any { it.pressed })
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = {
+                    detectTapGestures(onTap = { selection = null }, onDoubleTap = {
                         if (scale > 1f) { scale = 1f; shift = 0f } else scale = 2f
                     })
                 }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = shift)) {
-            items(doc.count) { i -> PdfPage(doc, i) }
+            items(doc.count) { i ->
+                PdfPage(doc, i, words?.getOrNull(i), selection, onSelect = { selection = it }, onNoWords = {
+                    hint = when {
+                        words != null -> "There's no text on this page to select."
+                        wordsState == "offline" -> "Selecting text needs a connection to the server."
+                        else -> "Still reading this PDF's text (scanned pages take a little while). Try again in a moment."
+                    }
+                })
+            }
         }
 
         // The scroll bar: drag it to move through the document; it shows the page while dragging
         if (doc.count > 1) {
             val thumbH = (height / doc.count).coerceIn(56f, height / 3)
-            val progress = if (doc.count > 1) (list.firstVisibleItemIndex.toFloat() / (doc.count - 1)).coerceIn(0f, 1f) else 0f
+            val progress = ((page - 1).toFloat() / (doc.count - 1)).coerceIn(0f, 1f)
             val thumbY = (dragging?.let { (it - 1f) / (doc.count - 1) } ?: progress) * (height - thumbH)
             val side = if (look.scrollbarLeft) Alignment.TopStart else Alignment.TopEnd
             Box(Modifier.align(side).width(28.dp).fillMaxHeight()
@@ -274,21 +407,43 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
             }
         }
 
-        // Bottom: the page counter (tap to pick a page) and Text (to copy from this page)
-        Row(Modifier.align(Alignment.BottomCenter).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = Color.Black.copy(alpha = 0.7f), shape = MaterialTheme.shapes.small, onClick = { choosing = true }) {
-                Text("Page $page of ${doc.count} ▾", color = Color.White, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-            Surface(color = Color.Black.copy(alpha = 0.7f), shape = MaterialTheme.shapes.small, onClick = { showText = true }) {
-                Text("Copy text", color = Color.White, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-            Surface(color = Color.Black.copy(alpha = 0.7f), shape = MaterialTheme.shapes.small, onClick = { snipping = true }) {
-                Text("Snip", color = Color.White, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+        hint?.let {
+            Surface(color = Color.Black.copy(alpha = 0.8f), shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.align(Alignment.TopCenter).padding(16.dp)) {
+                Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
         }
+
+        val sel = selection
+        val selWords = sel?.let { words?.getOrNull(it.page) }
+        if (sel != null && selWords != null) {
+            // Something's selected: copy it, take the whole page, or let go
+            Row(Modifier.align(Alignment.BottomCenter).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Copy") {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("$title page ${sel.page + 1}", textOf(selWords, sel.from, sel.to)))
+                    selection = null
+                    hint = "Copied."
+                }
+                Chip("Whole page") { selection = Selection(sel.page, 0, selWords.size - 1) }
+                Chip("✕") { selection = null }
+            }
+        } else {
+            // Bottom: the page counter (tap to pick a page), Copy text (the page as text) and Snip
+            Row(Modifier.align(Alignment.BottomCenter).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Page $page of ${doc.count} ▾") { choosing = true }
+                Chip("Copy text") { showText = true }
+                Chip("Snip") { snipping = true }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, onClick: () -> Unit) {
+    Surface(color = Color.Black.copy(alpha = 0.7f), shape = MaterialTheme.shapes.small, onClick = onClick) {
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
     }
 }
 
@@ -306,7 +461,7 @@ private fun GoToPage(current: Int, count: Int, onDismiss: () -> Unit, onGo: (Int
                 OutlinedTextField(typed, { v -> typed = v.filter(Char::isDigit).take(5)
                     typed.toIntOrNull()?.takeIf { it in 1..count }?.let { pick = it.toFloat() } },
                     label = { Text("Page number") }, singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
         confirmButton = { TextButton(onClick = { onGo(pick.roundToInt().coerceIn(1, count)) }) { Text("Go") } },
@@ -338,7 +493,8 @@ private fun PageText(app: WireTrackApp, path: String, start: Int, count: Int, ti
                 ErrorBox(error)
                 when {
                     pages == null && error == null -> CircularProgressIndicator()
-                    pages != null && text.isBlank() -> Muted("This page has no text to copy. It's probably a scan (a picture of the page).")
+                    pages != null && text.isBlank() -> Muted("This page has no text to copy yet. If it's a scan, the " +
+                        "server is probably still reading it; try again in a moment.")
                     else -> {
                         Muted("Press and hold to select part of it, or copy the whole page.")
                         SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
@@ -348,60 +504,240 @@ private fun PageText(app: WireTrackApp, path: String, start: Int, count: Int, ti
         },
         confirmButton = {
             TextButton(enabled = text.isNotBlank(), onClick = {
-                context.getSystemService(android.content.ClipboardManager::class.java)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("$title page $page", text))
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("$title page $page", text))
                 copied = true
             }) { Text(if (copied) "Copied" else "Copy page") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } })
 }
 
+/**
+ * One page. Press and hold on a word to select it, keep dragging to select more; the two handles change where the
+ * selection starts and ends.
+ */
 @Composable
-private fun PdfPage(doc: PdfPages, i: Int) {
+private fun PdfPage(doc: PdfPages, i: Int, words: List<Word>?, selection: Selection?, onSelect: (Selection?) -> Unit,
+                    onNoWords: () -> Unit) {
     val bmp by produceState<Bitmap?>(null, i) { value = runCatching { doc.page(i) }.getOrNull() }
-    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).aspectRatio(1f / doc.ratios[i]).background(Color.White),
+    val haptic = LocalHapticFeedback.current
+    val ratio = doc.ratios[i]
+    val sel by rememberUpdatedState(selection?.takeIf { it.page == i })
+    val select by rememberUpdatedState(onSelect)
+    val noWords by rememberUpdatedState(onNoWords)
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val mark = MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).aspectRatio(1f / ratio).background(Color.White)
+        .pointerInput(words) {
+            var anchor = 0
+            detectDragGesturesAfterLongPress(
+                onDragStart = { o ->
+                    val w = words
+                    if (w.isNullOrEmpty()) { noWords(); return@detectDragGesturesAfterLongPress }
+                    anchor = nearest(w, o.x / size.width, o.y / size.height, ratio)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    select(Selection(i, anchor, anchor))
+                }) { change, _ ->
+                val w = words
+                if (w.isNullOrEmpty()) return@detectDragGesturesAfterLongPress
+                change.consume()
+                select(Selection(i, anchor, nearest(w, change.position.x / size.width, change.position.y / size.height, ratio)))
+            }
+        }
+        .onSizeChanged { size = it },
         contentAlignment = Alignment.Center) {
         val b = bmp
         if (b == null) CircularProgressIndicator()
         else Image(b.asImageBitmap(), "Page ${i + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        val s = sel
+        if (s != null && words != null && s.to < words.size) {
+            Canvas(Modifier.fillMaxSize()) {
+                for (k in s.from..s.to) {
+                    val w = words[k]
+                    drawRect(mark.copy(alpha = 0.3f), Offset(w.x0 * size.width, w.y0 * size.height),
+                        Size((w.x1 - w.x0) * size.width, (w.y1 - w.y0) * size.height))
+                }
+            }
+            // Handles: drag to move the start or the end of the selection
+            val first = words[s.from]
+            val last = words[s.to]
+            Handle(first.x0, first.y1, size, mark) { x, y -> select(Selection(i, nearest(words, x, y, ratio), s.to)) }
+            Handle(last.x1, last.y1, size, mark) { x, y -> select(Selection(i, s.from, nearest(words, x, y, ratio))) }
+        }
     }
 }
 
+/** A selection handle at (x, y) on the page (fractions); a big area to grab, and it follows the finger. */
+@Composable
+private fun Handle(x: Float, y: Float, page: IntSize, color: Color, onMove: (Float, Float) -> Unit) {
+    if (page == IntSize.Zero) return
+    val half = with(LocalDensity.current) { 22.dp.toPx() }
+    val move by rememberUpdatedState(onMove)
+    var at by remember { mutableStateOf<Offset?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.offset { IntOffset((x * page.width - half).roundToInt(), (y * page.height - half / 3).roundToInt()) }
+            .size(44.dp)
+            .pointerInput(Unit) {
+                detectDragGestures(onDragStart = { at = Offset(x * page.width, y * page.height) },
+                    onDragEnd = { at = null }, onDragCancel = { at = null }) { change, drag ->
+                    change.consume()
+                    val p = (at ?: return@detectDragGestures) + drag
+                    at = p
+                    // Aim a little above the finger, at the line of text
+                    move((p.x / page.width).coerceIn(0f, 1f), ((p.y - half / 2) / page.height).coerceIn(0f, 1f))
+                }
+            }) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(18.dp).background(color, CircleShape))
+        }
+    }
+}
+
+// Snipping ------------------------------------------------------------------------------------------
+
+/** What a drag in the snip view does, decided by where the finger lands. */
+private enum class Grab { Scroll, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
+
+/** The most pixels a snip can have; a taller one is made narrower (sharp enough to read, small enough to send). */
+private const val SNIP_MAX_PIXELS = 12_000_000f
 
 /**
- * Cut a part out of a page (drag a box over it, any width or height) and attach it as a photo to a ticket or an
- * item, e.g. the wiring diagram from a manual onto the job.
+ * Cut a part out of the PDF and attach it as a photo to a ticket or an item, e.g. the wiring diagram from a manual
+ * onto the job. The box starts on the page being read; drag inside it to move it, near an edge or corner to resize
+ * it (no need to hit the corner exactly), and anywhere else to scroll. It can go over as many pages as you like,
+ * up to the whole PDF.
  */
 @Composable
-private fun SnipPage(app: WireTrackApp, doc: PdfPages, page: Int, title: String, onDone: () -> Unit) {
+private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: String, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val bmp by produceState<Bitmap?>(null, page) { value = runCatching { doc.page(page - 1) }.getOrNull() }
-    var a by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-    var b by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    val density = LocalDensity.current
     var target by remember { mutableStateOf<String?>(null) }  // "ticket" or "item"
     var saved by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    androidx.activity.compose.BackHandler { onDone() }
+    var busy by remember { mutableStateOf(false) }
+    BackHandler { onDone() }
 
-    fun cut(): File? {
-        val src = bmp ?: return null
-        val p = a ?: return null
-        val q = b ?: return null
-        val x0 = minOf(p.x, q.x).coerceIn(0f, src.width - 1f).toInt(); val x1 = maxOf(p.x, q.x).coerceIn(1f, src.width.toFloat()).toInt()
-        val y0 = minOf(p.y, q.y).coerceIn(0f, src.height - 1f).toInt(); val y1 = maxOf(p.y, q.y).coerceIn(1f, src.height.toFloat()).toInt()
-        if (x1 - x0 < 8 || y1 - y0 < 8) return null
-        val out = Bitmap.createBitmap(src, x0, y0, x1 - x0, y1 - y0)
+    // Everything below is in pixels of a view as wide as the screen, pages stacked with a gap
+    var viewW by remember { mutableStateOf(0f) }
+    var viewH by remember { mutableStateOf(0f) }
+    val gap = with(density) { 12.dp.toPx() }
+    val pad = with(density) { 16.dp.toPx() }
+    val pageW = (viewW - 2 * pad).coerceAtLeast(1f)
+    val tops = remember(pageW) { doc.ratios.runningFold(gap) { y, r -> y + r * pageW + gap }.dropLast(1) }
+    val total = (tops.lastOrNull() ?: 0f) + (doc.ratios.lastOrNull() ?: 1f) * pageW + gap
+    var scroll by remember { mutableStateOf(0f) }
+    var box by remember { mutableStateOf<Rect?>(null) }
+    var grab by remember { mutableStateOf(Grab.Scroll) }
+    var autoScroll by remember { mutableStateOf(0f) }
+    fun clampScroll(v: Float) = v.coerceIn(0f, (total - viewH).coerceAtLeast(0f))
+    fun pageRect(i: Int) = Rect(pad, tops[i], pad + pageW, tops[i] + doc.ratios[i] * pageW)
+    fun pageAtView(): Int {
+        val mid = scroll + viewH / 2
+        return tops.indexOfLast { it <= mid }.coerceAtLeast(0)
+    }
+
+    // Start on the page that was being read, with a box over the top half of it
+    LaunchedEffect(pageW, viewH) {
+        // (pageW and viewH as they were when this started: wait until the view has its size)
+        if (pageW <= 1f || viewH <= 0f || box != null) return@LaunchedEffect
+        val i = (startPage - 1).coerceIn(0, doc.count - 1)
+        val r = pageRect(i)
+        scroll = clampScroll(r.top - gap)
+        box = Rect(r.left + r.width * 0.08f, r.top + r.height * 0.1f, r.right - r.width * 0.08f, r.top + r.height * 0.45f)
+    }
+
+    val minSize = with(density) { 32.dp.toPx() }
+    fun change(g: Grab, dx: Float, dy: Float) {
+        val r = box ?: return
+        var (l, t, rt, b) = listOf(r.left, r.top, r.right, r.bottom)
+        when (g) {
+            Grab.Move -> {
+                val mx = dx.coerceIn(pad - l, pad + pageW - rt); val my = dy.coerceIn(gap - t, total - gap - b)
+                l += mx; rt += mx; t += my; b += my
+            }
+            Grab.Scroll -> return
+            else -> {
+                if (g in setOf(Grab.Left, Grab.TopLeft, Grab.BottomLeft)) l = (l + dx).coerceIn(pad, rt - minSize)
+                if (g in setOf(Grab.Right, Grab.TopRight, Grab.BottomRight)) rt = (rt + dx).coerceIn(l + minSize, pad + pageW)
+                if (g in setOf(Grab.Top, Grab.TopLeft, Grab.TopRight)) t = (t + dy).coerceIn(gap, b - minSize)
+                if (g in setOf(Grab.Bottom, Grab.BottomLeft, Grab.BottomRight)) b = (b + dy).coerceIn(t + minSize, total - gap)
+            }
+        }
+        box = Rect(l, t, rt, b)
+    }
+
+    // Holding the box's edge near the top or bottom of the screen keeps scrolling, for tall snips
+    val step by rememberUpdatedState {
+        if (autoScroll != 0f && grab != Grab.Scroll) {
+            val before = scroll
+            scroll = clampScroll(scroll + autoScroll)
+            change(grab, 0f, scroll - before)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { }
+            step()
+        }
+    }
+
+    // The pages in view, drawn small enough to keep a few
+    val shown = remember { mutableStateMapOf<Int, ImageBitmap>() }
+    val visible by remember(tops) {
+        derivedStateOf {
+            if (viewH <= 0f) emptyList()
+            else (0 until doc.count).filter { i -> val r = pageRect(i); r.bottom >= scroll - viewH / 2 && r.top <= scroll + viewH * 1.5f }
+        }
+    }
+    LaunchedEffect(visible) {
+        shown.keys.filter { it !in visible }.forEach { shown.remove(it) }
+        visible.forEach { i -> if (i !in shown) runCatching { doc.page(i) }.getOrNull()?.let { shown[i] = it.asImageBitmap() } }
+    }
+
+    suspend fun cut(): File? = withContext(Dispatchers.Default) {
+        val r = box ?: return@withContext null
+        val fx0 = ((r.left - pad) / pageW).coerceIn(0f, 1f); val fx1 = ((r.right - pad) / pageW).coerceIn(0f, 1f)
+        // Each page's part of the box, as fractions down the page
+        val parts = (0 until doc.count).mapNotNull { i ->
+            val p = pageRect(i)
+            val y0 = ((r.top - p.top) / p.height).coerceIn(0f, 1f); val y1 = ((r.bottom - p.top) / p.height).coerceIn(0f, 1f)
+            if (y1 - y0 > 0.002f) Triple(i, y0, y1) else null
+        }
+        if (parts.isEmpty() || fx1 - fx0 < 0.01f) return@withContext null
+        // As sharp as a 1600-pixel-wide page, unless that makes it too big
+        var drawW = 1600f
+        fun heightAt(w: Float) = parts.sumOf { (i, y0, y1) -> ((y1 - y0) * doc.ratios[i] * w).toDouble() }.toFloat()
+        val area = (fx1 - fx0) * drawW * heightAt(drawW)
+        if (area > SNIP_MAX_PIXELS) drawW *= sqrt(SNIP_MAX_PIXELS / area)
+        val outW = ((fx1 - fx0) * drawW).roundToInt().coerceAtLeast(1)
+        val outH = heightAt(drawW).roundToInt().coerceAtLeast(1)
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        var y = 0f
+        parts.forEach { (i, y0, y1) ->
+            val piece = doc.slice(i, drawW, fx0, y0, fx1, y1)
+            canvas.drawBitmap(piece, 0f, y, null)
+            y += piece.height
+            piece.recycle()
+        }
         val file = File(File(context.cacheDir, "drawn").apply { mkdirs() }, "snip-${System.currentTimeMillis()}.jpg")
-        file.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-        return file
+        file.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        out.recycle()
+        file
     }
     fun attach(kind: String, id: String, name: String) {
-        val f = cut() ?: run { error = "Drag a box over the part you want first."; return }
-        val uri = android.net.Uri.fromFile(f)
-        if (kind == "ticket") app.uploads.add(id, uri, video = false) else app.uploads.addToItem(id, uri, video = false)
-        saved = "Added to $name as a photo."
-        a = null; b = null
+        busy = true
+        scope.launch {
+            try {
+                val f = cut() ?: run { error = "Make the box a bit bigger first."; return@launch }
+                val uri = android.net.Uri.fromFile(f)
+                if (kind == "ticket") app.uploads.add(id, uri, video = false) else app.uploads.addToItem(id, uri, video = false)
+                saved = "Added to $name as a photo."
+            } catch (e: OutOfMemoryError) {
+                error = "That's too big for this phone to cut in one go. Try fewer pages."
+            } catch (e: Exception) { error = e.friendly() } finally { busy = false }
+        }
     }
     if (target == "ticket") TicketPickDialog(app, "Attach to which ticket?", onDismiss = { target = null }) { t ->
         target = null
@@ -409,61 +745,121 @@ private fun SnipPage(app: WireTrackApp, doc: PdfPages, page: Int, title: String,
     }
     if (target == "item") ItemPickDialog(app, onDismiss = { target = null }) { i -> target = null; attach("item", i.id, i.name) }
 
+    val r = box
+    val covered = r?.let { b -> (0 until doc.count).filter { i -> val p = pageRect(i); b.bottom > p.top + 1 && b.top < p.bottom - 1 } }
+        .orEmpty()
     Column(Modifier.fillMaxSize().background(Color(0xFF3A3A3A))) {
         Surface(color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Snip from page $page", style = MaterialTheme.typography.titleMedium)
-                Muted("Drag across the part you want. Drag again to redo it.")
+                Text(when {
+                    covered.isEmpty() -> "Snip"
+                    covered.size == 1 -> "Snip from page ${covered[0] + 1}"
+                    else -> "Snip from pages ${covered.first() + 1}–${covered.last() + 1}"
+                }, style = MaterialTheme.typography.titleMedium)
+                Muted("Drag inside the box to move it, near its edges or corners to resize it, anywhere else to scroll. " +
+                    "Hold an edge at the top or bottom of the screen to keep going.")
                 saved?.let { NoteBox(it) }
                 ErrorBox(error)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = a != null && b != null, onClick = { error = null; target = "ticket" }) { Text("Attach to a ticket") }
-                    TextButton(enabled = a != null && b != null, onClick = { error = null; target = "item" }) { Text("Attach to an item") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        val p = pageRect(pageAtView()); box = Rect(p.left, p.top, p.right, p.bottom); saved = null
+                    }) { Text("This page") }
+                    TextButton(onClick = {
+                        box = Rect(pad, tops.first(), pad + pageW, pageRect(doc.count - 1).bottom); saved = null
+                    }) { Text("Whole PDF") }
+                    if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = r != null && !busy, onClick = { error = null; target = "ticket" }) { Text("Attach to a ticket") }
+                    TextButton(enabled = r != null && !busy, onClick = { error = null; target = "item" }) { Text("To an item") }
                     TextButton(onClick = onDone) { Text("Done") }
                 }
             }
         }
-        val src = bmp
-        if (src == null) Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
-        else BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
-            // Where the page sits on screen, to turn finger positions into page pixels
-            val boxW = constraints.maxWidth.toFloat(); val boxH = constraints.maxHeight.toFloat()
-            val fit = minOf(boxW / src.width, boxH / src.height)
-            val left = (boxW - src.width * fit) / 2; val top = (boxH - src.height * fit) / 2
-            fun toPage(o: androidx.compose.ui.geometry.Offset) = androidx.compose.ui.geometry.Offset((o.x - left) / fit, (o.y - top) / fit)
-            Image(src.asImageBitmap(), "Page $page", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            val shade = Color.Black.copy(alpha = 0.45f)
-            val edge = MaterialTheme.colorScheme.primary
-            androidx.compose.foundation.Canvas(Modifier.fillMaxSize().pointerInput(src) {
-                detectDragGestures(onDragStart = { o -> a = toPage(o); b = toPage(o); saved = null }) { change, _ ->
-                    b = toPage(change.position)
+        val shade = Color.Black.copy(alpha = 0.45f)
+        val edge = MaterialTheme.colorScheme.primary
+        val reach = with(density) { 36.dp.toPx() }
+        val edgeZone = with(density) { 56.dp.toPx() }
+        val stroke = with(density) { 3.dp.toPx() }
+        val knob = with(density) { 7.dp.toPx() }
+        Canvas(Modifier.fillMaxSize().clipToBounds()
+            .onSizeChanged { viewW = it.width.toFloat(); viewH = it.height.toFloat() }
+            .pointerInput(pageW, total) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val b = box
+                    val p = down.position + Offset(0f, scroll)
+                    // Generous grab zones: inside and outside each edge, and bigger at the corners
+                    grab = if (b == null) Grab.Scroll else {
+                        val inX = minOf(reach, b.width / 3); val inY = minOf(reach, b.height / 3)
+                        val nearL = p.x in (b.left - reach)..(b.left + inX)
+                        val nearR = p.x in (b.right - inX)..(b.right + reach)
+                        val nearT = p.y in (b.top - reach)..(b.top + inY)
+                        val nearB = p.y in (b.bottom - inY)..(b.bottom + reach)
+                        val spanX = p.x in (b.left - reach)..(b.right + reach)
+                        val spanY = p.y in (b.top - reach)..(b.bottom + reach)
+                        when {
+                            nearT && nearL -> Grab.TopLeft
+                            nearT && nearR -> Grab.TopRight
+                            nearB && nearL -> Grab.BottomLeft
+                            nearB && nearR -> Grab.BottomRight
+                            nearL && spanY -> Grab.Left
+                            nearR && spanY -> Grab.Right
+                            nearT && spanX -> Grab.Top
+                            nearB && spanX -> Grab.Bottom
+                            b.contains(p) -> Grab.Move
+                            else -> Grab.Scroll
+                        }
+                    }
+                    if (grab != Grab.Scroll) saved = null
+                    do {
+                        val event = awaitPointerEvent()
+                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                        val d = c.position - c.previousPosition
+                        if (grab == Grab.Scroll) scroll = clampScroll(scroll - d.y)
+                        else {
+                            change(grab, d.x, d.y)
+                            autoScroll = when {
+                                c.position.y < edgeZone -> -(edgeZone - c.position.y) / 6
+                                c.position.y > size.height - edgeZone -> (c.position.y - (size.height - edgeZone)) / 6
+                                else -> 0f
+                            }
+                        }
+                        c.consume()
+                    } while (c.pressed)
+                    autoScroll = 0f
+                    grab = Grab.Scroll
                 }
             }) {
-                val p = a; val q = b
-                if (p != null && q != null) {
-                    val r = androidx.compose.ui.geometry.Rect(left + minOf(p.x, q.x) * fit, top + minOf(p.y, q.y) * fit,
-                        left + maxOf(p.x, q.x) * fit, top + maxOf(p.y, q.y) * fit)
-                    // Darken everything but the box
-                    drawRect(shade, size = androidx.compose.ui.geometry.Size(size.width, r.top))
-                    drawRect(shade, topLeft = androidx.compose.ui.geometry.Offset(0f, r.bottom),
-                        size = androidx.compose.ui.geometry.Size(size.width, size.height - r.bottom))
-                    drawRect(shade, topLeft = androidx.compose.ui.geometry.Offset(0f, r.top), size = androidx.compose.ui.geometry.Size(r.left, r.height))
-                    drawRect(shade, topLeft = androidx.compose.ui.geometry.Offset(r.right, r.top),
-                        size = androidx.compose.ui.geometry.Size(size.width - r.right, r.height))
-                    drawRect(edge, topLeft = r.topLeft, size = r.size, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
+            for (i in visible) {
+                val pr = pageRect(i).translate(0f, -scroll)
+                drawRect(Color.White, pr.topLeft, pr.size)
+                shown[i]?.let { img ->
+                    drawImage(img, srcSize = IntSize(img.width, img.height), dstOffset = IntOffset(pr.left.roundToInt(), pr.top.roundToInt()),
+                        dstSize = IntSize(pr.width.roundToInt(), pr.height.roundToInt()))
                 }
             }
+            val b = box?.translate(0f, -scroll) ?: return@Canvas
+            // Darken everything but the box
+            drawRect(shade, size = Size(size.width, b.top.coerceAtLeast(0f)))
+            drawRect(shade, topLeft = Offset(0f, b.bottom), size = Size(size.width, (size.height - b.bottom).coerceAtLeast(0f)))
+            drawRect(shade, topLeft = Offset(0f, b.top), size = Size(b.left, b.height))
+            drawRect(shade, topLeft = Offset(b.right, b.top), size = Size(size.width - b.right, b.height))
+            drawRect(edge, topLeft = b.topLeft, size = b.size, style = Stroke(width = stroke))
+            // Knobs at the corners and the middle of each edge, to show they can be pulled
+            listOf(b.topLeft, b.topRight, b.bottomLeft, b.bottomRight, b.topCenter, b.bottomCenter, b.centerLeft, b.centerRight)
+                .forEach { drawCircle(edge, knob, it); drawCircle(Color.White, knob / 2, it) }
         }
     }
 }
 
 /** Pick any inventory item (to attach a snip to). */
 @Composable
-private fun ItemPickDialog(app: WireTrackApp, onDismiss: () -> Unit, onPick: (io.github.justinmarxgit.wiretrack.data.Item) -> Unit) {
+private fun ItemPickDialog(app: WireTrackApp, onDismiss: () -> Unit, onPick: (Item) -> Unit) {
     var q by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.Item>>(emptyList()) }
+    var items by remember { mutableStateOf<List<Item>>(emptyList()) }
     LaunchedEffect(q) {
-        if (q.isNotEmpty()) kotlinx.coroutines.delay(200)
+        if (q.isNotEmpty()) delay(200)
         items = runCatching { app.api.items(mapOf("q" to q)) }.getOrDefault(emptyList()).take(40)
     }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Attach to which item?") },
@@ -471,7 +867,7 @@ private fun ItemPickDialog(app: WireTrackApp, onDismiss: () -> Unit, onPick: (io
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(q, { q = it }, label = { Text("Search items") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 items.forEach { i ->
-                    androidx.compose.material3.ListItem(headlineContent = { Text(i.name) },
+                    ListItem(headlineContent = { Text(i.name) },
                         supportingContent = { Text(listOfNotNull(i.amount, i.serial?.let { "SN $it" }).joinToString(" · ")) },
                         modifier = Modifier.clickable { onPick(i) })
                 }

@@ -1,4 +1,8 @@
+import io
+import time
 from datetime import date, datetime, timedelta
+
+import pytest
 
 from tests.conftest import make_user
 from tests.test_work import _site, _ticket
@@ -235,6 +239,36 @@ def test_pdf_text_for_copying(client, boss):
     t = _ticket(client, boss, title="Board swap")
     text = client.get(f"/api/tickets/{t['id']}/report.txt", headers=boss).json()["pages"]
     assert "Board swap" in text[0]
+    # Word positions for selecting text: worked out in the background after the upload
+    from wiretrack import pdfwords
+    for _ in range(100):
+        words = client.get(f"/api/documents/{doc['id']}/words", headers=boss).json()
+        if words["status"] != "working":
+            break
+        time.sleep(0.05)
+    assert words["status"] == "ready" and pdfwords.page_text(words["pages"][1]) == "Torque setting page 2: 2.5 Nm"
+    x0, y0, x1, y1, text, line = words["pages"][0]["words"][0]
+    assert text == "Torque" and 0 < x0 < x1 < 1 and 0 < y0 < y1 < 0.2 and line == 0
+    report_words = client.get(f"/api/tickets/{t['id']}/report.words", headers=boss).json()
+    assert "Board" in [w[4] for w in report_words["pages"][0]["words"]]
+
+
+def test_scanned_pages_are_read_with_ocr():
+    import shutil
+    import subprocess
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    from wiretrack import pdfwords
+    if not shutil.which("tesseract") or "eng" not in subprocess.run(["tesseract", "--list-langs"],
+                                                                    capture_output=True, text=True).stdout:
+        pytest.skip("Tesseract with English isn't installed")
+    img = Image.new("RGB", (1240, 1754), "white")
+    ImageDraw.Draw(img).text((100, 200), "Torque 2.5 Nm max", fill="black", font=ImageFont.load_default(48))
+    buf = io.BytesIO()
+    img.save(buf, "PDF", resolution=150)
+    pages = pdfwords.extract(buf.getvalue())
+    assert "Torque" in pdfwords.page_text(pages[0])
 
 
 def test_job_card_edits(client, boss):

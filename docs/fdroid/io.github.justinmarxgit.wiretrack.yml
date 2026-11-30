@@ -15,9 +15,9 @@ RepoType: git
 Repo: https://github.com/JustinMarxGit/wiretrack.git
 
 Builds:
-  - versionName: 0.6.2
-    versionCode: 602099
-    commit: v0.6.2
+  - versionName: 0.7.0
+    versionCode: 700099
+    commit: v0.7.0
     subdir: android/app
     sudo:
       - apt-get update
@@ -33,5 +33,5 @@ AllowedAPKSigningKeys: 7bf4234d51e4369e427f74d5260f8093411c717b38a87854ee390c375
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.6.2
-CurrentVersionCode: 602099
+CurrentVersion: 0.7.0
+CurrentVersionCode: 700099

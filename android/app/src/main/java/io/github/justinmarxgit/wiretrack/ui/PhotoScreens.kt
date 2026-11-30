@@ -10,6 +10,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -55,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -114,7 +120,13 @@ fun MediaScreen(app: WireTrackApp, m: Sub.Media, canEdit: Boolean, open: (Sub) -
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (m.kind == "photo") {
-            AsyncImage(app.api.fileUrl(m.id, rev), contentDescription = "Photo", contentScale = ContentScale.Fit,
+            // Loaded wider than the screen, so zooming in (or a tall PDF snip) stays sharp
+            val wide = (context.resources.displayMetrics.widthPixels * 3).coerceAtMost(4096)
+            val request = remember(m.id, rev) {
+                coil3.request.ImageRequest.Builder(context).data(app.api.fileUrl(m.id, rev))
+                    .size(coil3.size.Size(coil3.size.Dimension(wide), coil3.size.Dimension.Undefined)).build()
+            }
+            AsyncImage(request, contentDescription = "Photo", contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
                     .pointerInput(Unit) {
                         detectTapGestures(onTap = { bars = !bars }, onDoubleTap = {
@@ -195,6 +207,9 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
     var thick by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    // Two fingers zoom in and move around; one finger draws
+    var zoom by remember { mutableStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(d.mediaId) {
         try {
@@ -218,21 +233,50 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
             val fit = minOf(boxW / bmp.width, boxH / bmp.height)
             val left = (boxW - bmp.width * fit) / 2
             val top = (boxH - bmp.height * fit) / 2
-            fun toPhoto(o: Offset) = Offset((o.x - left) / fit, (o.y - top) / fit)
-            val penWidth = (if (thick) 0.012f else 0.005f) * maxOf(bmp.width, bmp.height)
-            Image(bmp.asImageBitmap(), "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            Canvas(Modifier.fillMaxSize().pointerInput(bmp) {
-                detectDragGestures(onDragStart = { current = listOf(toPhoto(it)) },
-                    onDragEnd = { if (current.size > 1) strokes.add(Stroke(color, penWidth, current)); current = emptyList() }) { change, _ ->
-                    current = current + toPhoto(change.position)
+            val middle = Offset(boxW / 2, boxH / 2)
+            // Screen → unzoomed view → photo pixels
+            fun unzoom(o: Offset) = middle + (o - middle - pan) / zoom
+            fun toPhoto(o: Offset) = unzoom(o).let { Offset((it.x - left) / fit, (it.y - top) / fit) }
+            // Lines stay the same size on screen, so zoomed-in drawing is finer
+            val penWidth = (if (thick) 0.012f else 0.005f) * maxOf(bmp.width, bmp.height) / zoom
+            Box(Modifier.fillMaxSize().clipToBounds().pointerInput(bmp) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    var drawing = true
+                    current = listOf(toPhoto(down.position))
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.filter { it.pressed }
+                        if (fingers.size > 1) {
+                            // A second finger: this is a zoom, not a line
+                            drawing = false; current = emptyList()
+                            val c = event.calculateCentroid()
+                            val before = middle + (c - event.calculatePan() - middle - pan) / zoom
+                            zoom = (zoom * event.calculateZoom()).coerceIn(1f, 8f)
+                            pan = c - middle - (before - middle) * zoom
+                            // Keep the photo on screen
+                            val maxX = boxW * (zoom - 1) / 2; val maxY = boxH * (zoom - 1) / 2
+                            pan = Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
+                        } else if (drawing) {
+                            event.changes.firstOrNull { it.id == down.id }?.let { current = current + toPhoto(it.position) }
+                        }
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed })
+                    if (drawing && current.size > 1) strokes.add(Stroke(color, penWidth, current))
+                    current = emptyList()
                 }
             }) {
-                fun draw(c: Color, w: Float, pts: List<Offset>) {
-                    for (i in 1 until pts.size) drawLine(c, Offset(left + pts[i - 1].x * fit, top + pts[i - 1].y * fit),
-                        Offset(left + pts[i].x * fit, top + pts[i].y * fit), strokeWidth = w * fit, cap = StrokeCap.Round)
+                Box(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y)) {
+                    Image(bmp.asImageBitmap(), "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    Canvas(Modifier.fillMaxSize()) {
+                        fun draw(c: Color, w: Float, pts: List<Offset>) {
+                            for (i in 1 until pts.size) drawLine(c, Offset(left + pts[i - 1].x * fit, top + pts[i - 1].y * fit),
+                                Offset(left + pts[i].x * fit, top + pts[i].y * fit), strokeWidth = w * fit, cap = StrokeCap.Round)
+                        }
+                        strokes.forEach { draw(it.color, it.width, it.points) }
+                        draw(color, penWidth, current)
+                    }
                 }
-                strokes.forEach { draw(it.color, it.width, it.points) }
-                draw(color, penWidth, current)
             }
         } else if (error == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
 
@@ -270,6 +314,7 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
             }
             Spacer(Modifier.width(4.dp))
             TextButton(onClick = { thick = !thick }) { Text(if (thick) "Thick" else "Thin", color = Ink) }
+            if (zoom > 1.01f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("Fit", color = Ink) }
         }
     }
 }

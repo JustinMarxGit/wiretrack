@@ -5,6 +5,20 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.7.0",
+        "title": "Select text on PDFs, better snips, a cleaner map",
+        "items": [
+            "Press and hold on a PDF's text, then drag, to select it; pull the handles to change the selection and "
+            "tap Copy. Scanned PDFs work too: the server reads them (OCR) in the background after the upload.",
+            "Snip opens on the page you're reading. Move and resize the box after placing it, grabbing anywhere "
+            "near an edge or corner. It can cover as many pages as you like, up to the whole PDF.",
+            "Pinch with two fingers to zoom in while drawing on a photo; one finger draws.",
+            "Admins can delete an inventory entry by pressing and holding it in the list.",
+            "The map is plain and quick: grey streets, a dot per site, nearby sites grouped (tap to zoom in), "
+            "names when zoomed in. \"Detailed map\" brings the colours back.",
+        ],
+    },
+    {
         "version": "0.6.2",
         "title": "Edit the job card before the PDF; back where you were",
         "items": [

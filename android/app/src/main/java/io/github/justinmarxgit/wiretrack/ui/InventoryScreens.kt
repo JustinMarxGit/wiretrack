@@ -1,5 +1,9 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -142,7 +146,7 @@ data class ItemFilters(
 }
 
 @Composable
-fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
+fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var quick by rememberSaveable { mutableStateOf(Quick.All) }
     // Kept while the app runs, so switching tabs or opening an item doesn't lose the filters
@@ -155,6 +159,11 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     val look by app.looks.look.collectAsState()
     val saved by app.looks.filters.collectAsState()
     var naming by remember { mutableStateOf(false) }
+    // Admins: press and hold an entry to delete it without opening it
+    var deleting by remember { mutableStateOf<Item?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     // At a job site: offer what's installed there (stock is in the van, so it isn't applied by itself)
     val here by app.tracker.here.collectAsState()
     var showAllAt by rememberSaveable { mutableStateOf<String?>(null) }
@@ -178,6 +187,24 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     }
 
     if (showFilters) FiltersDialog(app, meta, filters, onDismiss = { showFilters = false }) { filters = it; showFilters = false }
+    deleting?.let { d ->
+        AlertDialog(properties = keepOpen, onDismissRequest = { if (!deletingBusy) deleting = null },
+            title = { Text("Delete ${d.name}?") },
+            text = { Text("It's removed from the inventory with its history, photos and configurations. This can't be undone.") },
+            confirmButton = {
+                TextButton(enabled = !deletingBusy, onClick = {
+                    deletingBusy = true
+                    scope.launch {
+                        try {
+                            app.api.deleteItem(d.id)
+                            items = items?.filter { it.id != d.id }
+                            deleting = null
+                        } catch (e: Exception) { error = e.friendly(); deleting = null } finally { deletingBusy = false }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(enabled = !deletingBusy, onClick = { deleting = null }) { Text("Cancel") } })
+    }
     if (naming) {
         var name by remember { mutableStateOf("") }
         AlertDialog(properties = keepOpen, onDismissRequest = { naming = false }, title = { Text("Save this filter") },
@@ -258,17 +285,23 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
                 list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item { Muted("${list.size} ${if (list.size == 1) "entry" else "entries"}") }
-                    items(list, key = { it.id }) { i -> ItemCard(meta, i, look.photosInLists) { open(Sub.Item(i.id)) } }
+                    items(list, key = { it.id }) { i ->
+                        ItemCard(meta, i, look.photosInLists, onLongClick = if (canDelete) {
+                            { haptic.performHapticFeedback(HapticFeedbackType.LongPress); deleting = i }
+                        } else null) { open(Sub.Item(i.id)) }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ItemCard(meta: InvMeta?, i: Item, photo: Boolean, onClick: () -> Unit) {
-    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ItemCard(meta: InvMeta?, i: Item, photo: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             if (photo) ItemThumb(i)
             Column(Modifier.weight(1f)) {
                 Text(i.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -123,12 +123,15 @@ class Uploads(private val context: Context, private val api: Api) {
             exif.latLong?.let { fields["latitude"] = it[0].toString(); fields["longitude"] = it[1].toString() }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(original.path, bounds)
+            // Long, narrow pictures (PDF snips, screenshots) keep more pixels, or their text can't be read
+            val tall = maxOf(bounds.outWidth, bounds.outHeight) > 2 * minOf(bounds.outWidth, bounds.outHeight)
+            val side = if (tall) tallSide(bounds.outWidth, bounds.outHeight) else MAX_SIDE
             var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= side) sample *= 2
             val decoded = BitmapFactory.decodeFile(original.path, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?: throw IllegalStateException("That photo can't be read.")
             val upright = rotate(decoded, exif.rotationDegrees)
-            val big = scaleDown(upright, MAX_SIDE)
+            val big = scaleDown(upright, side)
             dest.outputStream().use { big.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             thumb.outputStream().use { scaleDown(big, THUMB_SIDE).compress(Bitmap.CompressFormat.JPEG, 80, it) }
         } finally {
@@ -154,6 +157,12 @@ class Uploads(private val context: Context, private val api: Api) {
     private fun rotate(b: Bitmap, degrees: Int): Bitmap =
         if (degrees == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
 
+    /** The long side that keeps a tall picture within TALL_PIXELS (and TALL_SIDE). */
+    private fun tallSide(w: Int, h: Int): Int {
+        val longest = maxOf(w, h).toDouble(); val shortest = minOf(w, h).coerceAtLeast(1).toDouble()
+        return minOf(Math.sqrt(TALL_PIXELS * longest / shortest), TALL_SIDE.toDouble()).toInt().coerceAtLeast(MAX_SIDE)
+    }
+
     private fun scaleDown(b: Bitmap, side: Int): Bitmap {
         val longest = maxOf(b.width, b.height)
         if (longest <= side) return b
@@ -173,6 +182,8 @@ class Uploads(private val context: Context, private val api: Api) {
 
     private companion object {
         const val MAX_SIDE = 2560
+        const val TALL_PIXELS = 12_000_000.0
+        const val TALL_SIDE = 16_000
         const val THUMB_SIDE = 480
     }
 }

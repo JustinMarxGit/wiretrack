@@ -53,7 +53,7 @@ export DEBIAN_FRONTEND=noninteractive
 quiet apt-get update
 quiet apt-get install -y --no-install-recommends \
     ca-certificates curl git sudo python3 python3-venv postgresql postgresql-contrib \
-    cifs-utils nfs-common smbclient rclone whiptail procps locales
+    cifs-utils nfs-common smbclient rclone whiptail procps locales tesseract-ocr
 ok "System packages"
 
 info "Creating the wiretrack user and folders"
