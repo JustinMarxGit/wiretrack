@@ -118,9 +118,9 @@ private fun TimeEntry.label() = ticketNumber?.let { "$it ${ticketTitle.orEmpty()
 @Composable
 fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
     val scope = rememberCoroutineScope()
-    var entries by remember { mutableStateOf<List<TimeEntry>?>(null) }
-    var timer by remember { mutableStateOf<TimerState?>(null) }
-    var suggestions by remember { mutableStateOf<List<TimeSuggestion>>(emptyList()) }
+    var entries by rememberCached<List<TimeEntry>>("time-tab")
+    var timer by rememberCached<TimerState>("timer")
+    var suggestions by remember { mutableStateOf(ScreenCache.get<List<TimeSuggestion>>("suggestions") ?: emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var editing by remember { mutableStateOf<TimeEntry?>(null) }
@@ -453,9 +453,9 @@ private fun SuggestionDialog(app: WireTrackApp, s: TimeSuggestion, onDismiss: ()
 @Composable
 fun TicketTime(app: WireTrackApp, ticket: Ticket) {
     val scope = rememberCoroutineScope()
-    var entries by remember { mutableStateOf<List<TimeEntry>?>(null) }
-    var timer by remember { mutableStateOf<TimerState?>(null) }
-    var suggestions by remember { mutableStateOf<List<TimeSuggestion>>(emptyList()) }
+    var entries by rememberCached<List<TimeEntry>>("time-ticket:${ticket.id}")
+    var timer by rememberCached<TimerState>("timer")
+    var suggestions by remember { mutableStateOf(ScreenCache.get<List<TimeSuggestion>>("suggestions:${ticket.id}") ?: emptyList()) }
     var reload by remember { mutableStateOf(0) }
     var adding by remember { mutableStateOf(false) }
     var using by remember { mutableStateOf<TimeSuggestion?>(null) }

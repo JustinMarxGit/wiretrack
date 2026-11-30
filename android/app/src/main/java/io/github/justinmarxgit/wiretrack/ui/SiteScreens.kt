@@ -77,7 +77,7 @@ fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var showMap by rememberSaveable { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
-    var sites by remember { mutableStateOf<List<Site>?>(null) }
+    var sites by rememberCached<List<Site>>("sites")
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(query, reload) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
@@ -155,16 +155,18 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
                onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var loaded by remember { mutableStateOf(id == null) }
-    var name by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
-    var customer by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var lat by remember { mutableStateOf<Double?>(null) }
-    var lng by remember { mutableStateOf<Double?>(null) }
-    var radius by remember { mutableStateOf(100f) }
-    var tickets by remember { mutableStateOf<List<Ticket>>(emptyList()) }
+    // What was shown last time: back on this page it's there straight away, at the same scroll position
+    val seen = remember(id) { id?.let { ScreenCache.get<Site>("site:$it") } }
+    var loaded by remember { mutableStateOf(id == null || seen != null) }
+    var name by remember { mutableStateOf(seen?.name ?: "") }
+    var address by remember { mutableStateOf(seen?.address ?: "") }
+    var customer by remember { mutableStateOf(seen?.customerName ?: "") }
+    var phone by remember { mutableStateOf(seen?.customerPhone ?: "") }
+    var notes by remember { mutableStateOf(seen?.notes ?: "") }
+    var lat by remember { mutableStateOf(seen?.latitude) }
+    var lng by remember { mutableStateOf(seen?.longitude) }
+    var radius by remember { mutableStateOf(seen?.radiusM?.toFloat() ?: 100f) }
+    var tickets by remember { mutableStateOf(id?.let { ScreenCache.get<List<Ticket>>("site-tickets:$it") } ?: emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var looking by remember { mutableStateOf(false) }
@@ -179,6 +181,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
             name = s.name; address = s.address; customer = s.customerName; phone = s.customerPhone; notes = s.notes
             lat = s.latitude; lng = s.longitude; radius = s.radiusM.toFloat()
             tickets = app.api.tickets(open = null, siteId = id)
+            ScreenCache.put("site:$id", s); ScreenCache.put("site-tickets:$id", tickets)
             loaded = true
         } catch (e: Exception) { error = e.friendly() }
     }

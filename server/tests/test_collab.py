@@ -235,3 +235,26 @@ def test_pdf_text_for_copying(client, boss):
     t = _ticket(client, boss, title="Board swap")
     text = client.get(f"/api/tickets/{t['id']}/report.txt", headers=boss).json()["pages"]
     assert "Board swap" in text[0]
+
+
+def test_job_card_edits(client, boss):
+    from wiretrack.report import pdf_text
+    site = _site(client, boss)
+    t = _ticket(client, boss, title="DB board tripping", site_id=site["id"])
+    keep = client.post(f"/api/tickets/{t['id']}/notes", headers=boss, json={"body": "Replced breaker 14"}).json()
+    drop = client.post(f"/api/tickets/{t['id']}/notes", headers=boss, json={"body": "Customer was rude"}).json()
+    card = client.get(f"/api/tickets/{t['id']}/jobcard", headers=boss).json()
+    assert card["edited"] is False and len(card["notes"]) == 2
+    assert card["filename"] == f"Job {t['number']} - DB board tripping.pdf"
+    r = client.put(f"/api/tickets/{t['id']}/jobcard", headers=boss, json={
+        "title": "Board repair", "summary": "Found and replaced a faulty breaker.", "recommendations": "Add surge arrester",
+        "hidden_notes": [drop["id"]], "note_text": {keep["id"]: "Replaced breaker 14"}, "photos": [],
+        "show": {"customer": False}})
+    assert r.json()["edited"] is True and r.json()["card"]["show"]["customer"] is False
+    pdf = client.get(f"/api/tickets/{t['id']}/report.pdf", headers=boss)
+    assert f'filename="Job {t["number"]} - Board repair.pdf"' in pdf.headers["content-disposition"]
+    text = " ".join(pdf_text(pdf.content))
+    assert "Board repair" in text and "Found and replaced" in text and "Replaced breaker 14" in text
+    assert "rude" not in text and "Replced" not in text and "surge arrester" in text
+    back = client.delete(f"/api/tickets/{t['id']}/jobcard", headers=boss).json()
+    assert back["edited"] is False and back["card"]["title"] == "DB board tripping"

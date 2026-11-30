@@ -121,7 +121,7 @@ fun PlanTab(app: WireTrackApp, open: (Sub) -> Unit) {
 @Composable
 private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit) {
     val scope = rememberCoroutineScope()
-    var todos by remember { mutableStateOf<List<Todo>?>(null) }
+    var todos by rememberCached<List<Todo>>("todos")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var showDone by rememberSaveable { mutableStateOf(false) }

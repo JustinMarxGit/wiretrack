@@ -504,3 +504,30 @@ data class TicketSummary(
     @SerialName("last_note") val lastNote: kotlinx.serialization.json.JsonObject? = null,
     @SerialName("last_change") val lastChange: kotlinx.serialization.json.JsonObject? = null,
 )
+
+// Job card ---------------------------------------------------------------------------------------
+
+@Serializable
+data class JobCard(
+    val title: String = "", val description: String = "", val summary: String = "", val recommendations: String = "",
+    val show: Map<String, Boolean> = emptyMap(),
+    @SerialName("hidden_notes") val hiddenNotes: List<String> = emptyList(),
+    @SerialName("note_text") val noteText: Map<String, String> = emptyMap(),
+    val photos: List<String>? = null,
+    @SerialName("hidden_parts") val hiddenParts: List<String> = emptyList(),
+)
+
+@Serializable
+data class JobCardNote(val id: String, val author: String = "", @SerialName("created_at") val createdAt: String = "",
+                       val body: String = "")
+
+@Serializable
+data class JobCardPhoto(val id: String, val rev: Long = 0)
+
+@Serializable
+data class JobCardPart(val id: String, val label: String)
+
+@Serializable
+data class JobCardData(val card: JobCard, val edited: Boolean = false, val filename: String = "",
+                       val notes: List<JobCardNote> = emptyList(), val photos: List<JobCardPhoto> = emptyList(),
+                       val parts: List<JobCardPart> = emptyList())

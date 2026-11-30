@@ -1,0 +1,2 @@
+• Edit the job card before making the PDF (texts, notes, photos, parts, sections); PDFs named after the ticket
+• Going back returns to where you were; tabs keep their place

@@ -371,14 +371,70 @@ def put_report_settings(body: ReportSettings, c: requires("settings.manage"), s:
 
 @router.get("/tickets/{ticket_id}/report.pdf")
 def job_report(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos: bool = True, notes: bool = True):
+    """The job report, as edited on the job card (or as the ticket is), named after the ticket."""
     t = _ticket(s, c, ticket_id)
-    pdf = report.build(s, t, status_label(s, t.status), photos=photos, notes=notes)
+    card = report.card_for(t)
+    pdf = report.build(s, t, status_label(s, t.status), photos=photos, notes=notes, card=card)
+    name = report.filename(t, card)
     return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="job-{t.number}.pdf"'})
+                    headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
+@router.get("/tickets/{ticket_id}/jobcard")
+def get_jobcard(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB):
+    """The job card to edit: its settings, and the notes, photos and parts there are to pick from."""
+    from ..models import Item, Media, Note
+    t = _ticket(s, c, ticket_id)
+    ids = [t.id] + list(s.scalars(select(Ticket.id).where(Ticket.absorbed_into_id == t.id)))
+    notes = s.scalars(select(Note).where(Note.ticket_id.in_(ids)).order_by(Note.created_at)).all()
+    names = {u.id: activity.name_of(u) for u in s.scalars(select(User).where(
+        User.id.in_({n.author_id for n in notes if n.author_id})))}
+    photos = s.scalars(select(Media).where(Media.ticket_id.in_(ids), Media.kind == "photo")
+                       .order_by(Media.created_at)).all()
+    parts = s.scalars(select(Item).where(Item.ticket_id.in_(ids)).order_by(Item.name)).all()
+    card = report.card_for(t)
+    return {"card": card, "edited": t.jobcard is not None, "filename": report.filename(t, card),
+            "notes": [{"id": str(n.id), "author": names.get(n.author_id, ""), "created_at": n.created_at,
+                       "body": n.body} for n in notes],
+            "photos": [{"id": str(m.id), "rev": m.rev} for m in photos],
+            "parts": [{"id": str(p.id), "label": f"{p.quantity:g} {p.unit} {p.name}".strip()} for p in parts]}
+
+
+class JobCardBody(BaseModel):
+    title: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=20000)
+    summary: str = Field(default="", max_length=20000)
+    recommendations: str = Field(default="", max_length=20000)
+    show: dict[str, bool] = {}
+    hidden_notes: list[str] = Field(default=[], max_length=1000)
+    note_text: dict[str, str] = {}
+    photos: list[str] | None = None
+    hidden_parts: list[str] = Field(default=[], max_length=1000)
+
+
+@router.put("/tickets/{ticket_id}/jobcard")
+def put_jobcard(ticket_id: uuid.UUID, body: JobCardBody, c: requires("tickets.edit"), s: DB):
+    """Keeps the edits on the ticket, so the next report starts from them."""
+    t = _ticket(s, c, ticket_id)
+    if sum(len(v) for v in body.note_text.values()) > 200_000:
+        raise bad_request("That's too much text.")
+    t.jobcard = body.model_dump()
+    s.flush()
+    return get_jobcard(ticket_id, c, s)
+
+
+@router.delete("/tickets/{ticket_id}/jobcard")
+def reset_jobcard(ticket_id: uuid.UUID, c: requires("tickets.edit"), s: DB):
+    """Back to the ticket as it is: every note, photo and part, the ticket's own words."""
+    t = _ticket(s, c, ticket_id)
+    t.jobcard = None
+    s.flush()
+    return get_jobcard(ticket_id, c, s)
 
 
 @router.get("/tickets/{ticket_id}/report.txt")
 def job_report_text(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos: bool = True, notes: bool = True):
     """The job report's text, page by page, for copying on the phone."""
     t = _ticket(s, c, ticket_id)
-    return {"pages": report.pdf_text(report.build(s, t, status_label(s, t.status), photos=False, notes=notes))}
+    return {"pages": report.pdf_text(report.build(s, t, status_label(s, t.status), photos=False, notes=notes,
+                                                  card=report.card_for(t)))}

@@ -486,35 +486,6 @@ fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdd
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
-// Job report ----------------------------------------------------------------------------------------
-
-@Composable
-fun ReportDialog(app: WireTrackApp, t: Ticket, open: (Sub) -> Unit, onDismiss: () -> Unit) {
-    var photos by remember { mutableStateOf(true) }
-    var notes by remember { mutableStateOf(true) }
-    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Job report") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("A PDF job card for ${t.number} to send the customer: the job, site, work done, parts, time " +
-                    "and photos, with your company details at the top.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Include photos", Modifier.weight(1f)); Switch(photos, { photos = it })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Include notes", Modifier.weight(1f)); Switch(notes, { notes = it })
-                }
-                Muted("Notes are internal; leave them out if they're not meant for the customer.")
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                open(Sub.Pdf("report-${t.id}-$photos$notes", "Job ${t.number}", app.api.reportUrl(t.id, photos, notes)))
-            }) { Text("Make PDF") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
-}
-
 // Due date and tags ---------------------------------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,7 +555,7 @@ fun TagsField(app: WireTrackApp, tags: List<String>, onChange: (List<String>) ->
 @Composable
 fun InboxScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<InboxItem>?>(null) }
+    var items by rememberCached<List<InboxItem>>("inbox")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {

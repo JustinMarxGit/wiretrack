@@ -319,6 +319,10 @@ class Api(private val session: Session, val offline: Offline? = null) {
     suspend fun ticketStatuses() = get<Meta>("/api/settings/tickets")
     suspend fun saveStatuses(body: JsonObject) = send<Meta>("PUT", "/api/settings/tickets", body)
     fun reportUrl(id: String, photos: Boolean, notes: Boolean) = url("/api/tickets/$id/report.pdf?photos=$photos&notes=$notes")
+    suspend fun jobCard(id: String) = get<JobCardData>("/api/tickets/$id/jobcard")
+    suspend fun saveJobCard(id: String, card: JobCard) = send<JobCardData>("PUT", "/api/tickets/$id/jobcard",
+        json.encodeToJsonElement(JobCard.serializer(), card) as JsonObject)
+    suspend fun resetJobCard(id: String) = send<JobCardData>("DELETE", "/api/tickets/$id/jobcard")
     suspend fun reportSettings() = get<ReportSettings>("/api/settings/report")
     suspend fun saveReportSettings(body: JsonObject) = send<ReportSettings>("PUT", "/api/settings/report", body)
 

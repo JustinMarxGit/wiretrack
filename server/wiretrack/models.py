@@ -275,6 +275,8 @@ class Ticket(Base):
     # Closed by being absorbed into another ticket at the same site; it otherwise stays as it was
     absorbed_into_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"),
                                                                index=True)
+    # The job report as edited for the customer (texts, which notes, photos and parts); None = as the ticket is
+    jobcard: Mapped[dict | None] = mapped_column()
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

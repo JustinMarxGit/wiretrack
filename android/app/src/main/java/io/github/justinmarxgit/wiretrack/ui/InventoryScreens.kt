@@ -145,9 +145,11 @@ data class ItemFilters(
 fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var quick by rememberSaveable { mutableStateOf(Quick.All) }
-    var filters by remember { mutableStateOf(ItemFilters()) }
+    // Kept while the app runs, so switching tabs or opening an item doesn't lose the filters
+    var filters by remember { mutableStateOf(ScreenCache.get<ItemFilters>("inv-filters") ?: ItemFilters()) }
+    LaunchedEffect(filters) { ScreenCache.put("inv-filters", filters) }
     var showFilters by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<Item>?>(null) }
+    var items by rememberCached<List<Item>>("items:$query|$quick|$filters")
     var meta by remember { mutableStateOf(InvCache.meta) }
     var error by remember { mutableStateOf<String?>(null) }
     val look by app.looks.look.collectAsState()
@@ -392,7 +394,7 @@ private fun historyLine(meta: InvMeta?, action: String, d: JsonObject): String {
 fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var item by remember { mutableStateOf<Item?>(null) }
+    var item by rememberCached<Item>("item:$id")
     var meta by remember { mutableStateOf(InvCache.meta) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }

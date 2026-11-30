@@ -5,6 +5,18 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.6.2",
+        "title": "Edit the job card before the PDF; back where you were",
+        "items": [
+            "Job report (⋮ menu) opens the job card first: change the title and description, add what was done "
+            "and recommendations, leave out or reword notes, pick the photos and parts, and switch sections on or "
+            "off. It's kept with the ticket; Reset goes back to the ticket as it is.",
+            "The PDF is named after the ticket: \"Job 20261130-1 - DB board tripping.pdf\".",
+            "Going back from a photo, a ticket or anything else returns to where you were on the page, and every tab "
+            "keeps its place and filters when you switch away and back.",
+        ],
+    },
+    {
         "version": "0.6.1",
         "title": "PDFs: jump to a page, copy text, snip; scroll stripes",
         "items": [
@@ -13,7 +25,8 @@ CHANGELOG = [
             "Copy text from a PDF: Copy text shows the page's text to select or copy (scanned pages have none).",
             "Snip: drag a box over part of a PDF page (any size) and attach it as a photo to a ticket or an item.",
             "Longer text boxes (notes, descriptions, configurations) show a stripe on the right while you scroll.",
-            "Merge into another ticket (⋮ menu): the ticket you're in is absorbed by the one you pick at the same site.",
+            "Merge into another ticket (⋮ menu): the ticket you're in is absorbed by the one you pick at the "
+            "same site.",
         ],
     },
     {

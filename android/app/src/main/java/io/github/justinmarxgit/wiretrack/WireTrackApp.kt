@@ -47,6 +47,7 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
             alerts.signedOut()
             planAlarms.signedOut()
             io.github.justinmarxgit.wiretrack.data.Drafts.clearAll()
+            io.github.justinmarxgit.wiretrack.ui.ScreenCache.clear()
         }
         // Back online: send what waited, retry uploads, refresh the offline copy
         offline.onReconnect = {

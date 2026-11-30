@@ -113,37 +113,77 @@ def _photo(root, m: Media) -> bytes | None:
         return None
 
 
-def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: bool = True) -> bytes:
+SECTIONS = ("status", "dates", "electrician", "site", "customer", "notes", "parts", "time", "absorbed", "photos")
+
+
+def card_defaults(t: Ticket) -> dict:
+    """The job card as it is before anyone edits it: everything shown, the ticket's own words."""
+    return {"title": t.title, "description": t.description, "summary": "", "recommendations": "",
+            "show": {k: True for k in SECTIONS}, "hidden_notes": [], "note_text": {}, "photos": None,
+            "hidden_parts": []}
+
+
+def card_for(t: Ticket) -> dict:
+    card = card_defaults(t)
+    saved = t.jobcard or {}
+    card.update({k: v for k, v in saved.items() if k in card and k != "show"})
+    card["show"].update({k: bool(v) for k, v in (saved.get("show") or {}).items() if k in SECTIONS})
+    return card
+
+
+def filename(t: Ticket, card: dict | None = None) -> str:
+    """Job 20261130-1 - DB board tripping.pdf (only characters that are safe in a file name)."""
+    title = (card or {}).get("title") or t.title
+    safe = "".join(ch for ch in clean(title) if ch.isalnum() or ch in " -_.,()").strip()[:80]
+    return f"Job {t.number} - {safe}.pdf" if safe else f"Job {t.number}.pdf"
+
+
+def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: bool = True,
+          card: dict | None = None) -> bytes:
     from .api.media import media_root
+    card = card or card_for(t)
+    show = card["show"]
+    if not photos:
+        show = {**show, "photos": False}
+    if not notes:
+        show = {**show, "notes": False}
     company = settings.get(s, "report")
     pdf = JobCard(company)
     pdf.alias_nb_pages()
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 14)
-    pdf.multi_cell(0, 7, clean(f"Job {t.number}: {t.title}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 7, clean(f"Job {t.number}: {card['title'] or t.title}"), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(1)
     site = s.get(Site, t.site_id) if t.site_id else None
     assignee = s.get(User, t.assignee_id) if t.assignee_id else None
-    pdf.pair("Status", status_label)
-    pdf.pair("Opened", _when(t.created_at))
-    if t.closed_at:
-        pdf.pair("Finished", _when(t.closed_at))
-    if assignee:
+    if show["status"]:
+        pdf.pair("Status", status_label)
+    if show["dates"]:
+        pdf.pair("Opened", _when(t.created_at))
+        if t.closed_at:
+            pdf.pair("Finished", _when(t.closed_at))
+    if assignee and show["electrician"]:
         pdf.pair("Electrician", assignee.display_name or assignee.username)
-    if site:
+    if site and show["site"]:
         pdf.pair("Site", site.name)
         pdf.pair("Address", site.address)
+    if site and show["customer"]:
         pdf.pair("Customer", " ".join(x for x in (site.customer_name, site.customer_phone) if x))
-    if t.description:
+    if card["description"]:
         pdf.heading("Description")
-        pdf.text(t.description)
+        pdf.text(card["description"])
+    if card["summary"]:
+        pdf.heading("Work carried out")
+        pdf.text(card["summary"])
 
     # The tickets it absorbed count as part of this job
     absorbed = s.scalars(select(Ticket).where(Ticket.absorbed_into_id == t.id).order_by(Ticket.day, Ticket.seq)).all()
     ids = [t.id] + [a.id for a in absorbed]
 
-    if notes:
-        rows = s.scalars(select(Note).where(Note.ticket_id.in_(ids)).order_by(Note.created_at)).all()
+    if show["notes"]:
+        hidden = set(card["hidden_notes"])
+        rows = [n for n in s.scalars(select(Note).where(Note.ticket_id.in_(ids)).order_by(Note.created_at))
+                if str(n.id) not in hidden]
         if rows:
             names = {u.id: (u.display_name or u.username) for u in
                      s.scalars(select(User).where(User.id.in_({n.author_id for n in rows if n.author_id})))}
@@ -154,10 +194,12 @@ def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: 
                 pdf.cell(0, 5, clean(f"{_when(n.created_at)}  {names.get(n.author_id, '')}"), new_x="LMARGIN",
                          new_y="NEXT")
                 pdf.set_text_color(0, 0, 0)
-                pdf.text(n.body)
+                pdf.text(card["note_text"].get(str(n.id), n.body))
                 pdf.ln(1)
 
-    parts = s.scalars(select(Item).where(Item.ticket_id.in_(ids)).order_by(Item.name)).all()
+    hidden_parts = set(card["hidden_parts"])
+    parts = [p for p in s.scalars(select(Item).where(Item.ticket_id.in_(ids)).order_by(Item.name))
+             if str(p.id) not in hidden_parts] if show["parts"] else []
     if parts:
         pdf.heading("Parts and materials")
         for p in parts:
@@ -166,7 +208,7 @@ def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: 
             pdf.text(f"{qty}  {p.name}" + (f"  ({', '.join(bits)})" if bits else ""))
 
     entries = s.scalars(select(TimeEntry).where(TimeEntry.ticket_id.in_(ids), TimeEntry.ended_at.is_not(None))
-                        .order_by(TimeEntry.started_at)).all()
+                        .order_by(TimeEntry.started_at)).all() if show["time"] else []
     if entries:
         names = {u.id: (u.display_name or u.username) for u in
                  s.scalars(select(User).where(User.id.in_({e.user_id for e in entries})))}
@@ -180,16 +222,23 @@ def build(s: Session, t: Ticket, status_label: str, photos: bool = True, notes: 
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(0, 6, clean(f"Total: {_duration(total)}"), new_x="LMARGIN", new_y="NEXT")
 
-    if absorbed:
+    if absorbed and show["absorbed"]:
         pdf.heading("Included tickets")
         for a in absorbed:
             pdf.text(f"{a.number}  {a.title}")
 
-    if photos:
+    if card["recommendations"]:
+        pdf.heading("Recommendations and follow-up")
+        pdf.text(card["recommendations"])
+
+    if show["photos"]:
         media = s.scalars(select(Media).where(Media.ticket_id.in_(ids), Media.kind == "photo")
                           .order_by(Media.created_at)).all()
+        if card["photos"] is not None:
+            chosen = [str(x) for x in card["photos"]]
+            media = sorted((m for m in media if str(m.id) in chosen), key=lambda m: chosen.index(str(m.id)))
         root = media_root()
-        images = [img for img in (_photo(root, m) for m in media[:24]) if img]
+        images = [img for img in (_photo(root, m) for m in media[:48]) if img]
         if images:
             pdf.heading("Photos")
             # Three per row, each fitted into the same box

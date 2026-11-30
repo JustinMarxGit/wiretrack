@@ -148,7 +148,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
     var filter by rememberSaveable { mutableStateOf(Filter.Open) }
     var sort by rememberSaveable { mutableStateOf("updated") }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
-    var tickets by remember { mutableStateOf<List<Ticket>?>(null) }
+    var tickets by rememberCached<List<Ticket>>("tickets:$filter|$query|$sort|$tag")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -545,7 +545,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                  onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var ticket by remember { mutableStateOf<Ticket?>(null) }
+    var ticket by rememberCached<Ticket>("ticket:$id")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var noteText by remember { mutableStateOf("") }
@@ -557,7 +557,6 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var sending by remember { mutableStateOf(false) }
     var absorbing by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
-    var reporting by remember { mutableStateOf(false) }
     var summary by remember { mutableStateOf(false) }
     var mergingInto by remember { mutableStateOf(false) }
     var planning by remember { mutableStateOf(false) }
@@ -601,7 +600,6 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     }
     if (absorbing && t != null) AbsorbDialog(app, t, onDismiss = { absorbing = false }) { absorbing = false; reload++ }
     if (linking && t != null) LinkDialog(app, t, onDismiss = { linking = false }) { linking = false; reload++ }
-    if (reporting && t != null) ReportDialog(app, t, open, onDismiss = { reporting = false })
     if (summary) SummaryDialog(app, id, onDismiss = { summary = false })
     if (mergingInto && t != null) MergeIntoDialog(app, t, onDismiss = { mergingInto = false }) { main ->
         mergingInto = false; open(Sub.Ticket(main.id))
@@ -630,7 +628,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                     }
                     DropdownMenuItem(text = { Text("Summary") }, onClick = { menu = false; summary = true })
                     DropdownMenuItem(text = { Text("Add to my plan") }, onClick = { menu = false; planning = true })
-                    DropdownMenuItem(text = { Text("Job report (PDF)") }, onClick = { menu = false; reporting = true })
+                    DropdownMenuItem(text = { Text("Job report (PDF)") }, onClick = { menu = false; open(Sub.JobCard(t.id, t.number)) })
                     if (canDelete) DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                         onClick = { menu = false; deleting = true })
                 }
@@ -726,7 +724,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
 /** Parts on this ticket, and Add part from the inventory. */
 @Composable
 private fun TicketParts(app: WireTrackApp, t: Ticket, canEdit: Boolean, open: (Sub) -> Unit) {
-    var parts by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.Item>?>(null) }
+    var parts by rememberCached<List<io.github.justinmarxgit.wiretrack.data.Item>>("parts:${t.id}")
     var picking by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.Item?>(null) }
     var reload by remember { mutableStateOf(0) }

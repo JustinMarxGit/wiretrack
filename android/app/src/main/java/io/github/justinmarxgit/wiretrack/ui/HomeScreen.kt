@@ -91,6 +91,7 @@ sealed interface Sub {
     data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
     data object Inbox : Sub
     data object PlanSettings : Sub
+    data class JobCard(val ticketId: String, val number: String) : Sub
     data object Statuses : Sub
     data object TicketTemplates : Sub
     data object Recurring : Sub
@@ -153,7 +154,11 @@ fun HomeScreen(app: WireTrackApp) {
             stack.add(Sub.Ticket(id)); app.openTicket.value = null
         }
     }
-    val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
+    val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val back: () -> Unit = {
+        stack.lastOrNull()?.let { holder.removeState("${stack.size}:$it") }  // a closed screen starts fresh next time
+        stack.removeLastOrNull(); refresh++
+    }
     LaunchedEffect(stack.size) {
         BuilderDrafts.keepOnly(stack.filterIsInstance<Sub.Template>().map { BuilderDrafts.key(it.id, it.attachTo) })
     }
@@ -166,62 +171,66 @@ fun HomeScreen(app: WireTrackApp) {
 
     // Each screen on the stack gets its own state, so going from one ticket to another shows the new one
     val top = stack.lastOrNull()
-    androidx.compose.runtime.key(stack.size, top) { when (top) {
-        Sub.Password -> return ChangePasswordScreen(app, forced = false, onDone = back)
-        Sub.TwoFactor -> return TwoFactorScreen(app, forced = false, onDone = back)
-        Sub.Devices -> return DevicesScreen(app, onBack = back)
-        Sub.Users -> return UsersScreen(app, open = { stack.add(it) }, onBack = back)
-        Sub.NewUser -> return NewUserScreen(app, onBack = back)
-        is Sub.User -> return UserScreen(app, top.id, me, onBack = back)
-        is Sub.Ticket -> return TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
-            canDelete = me?.can("tickets.delete") == true, myId = me?.id, open = { stack.add(it) }, onBack = back)
-        is Sub.NewTicket -> return NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
-            stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
-        })
-        is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true,
-            canDelete = me?.can("sites.delete") == true, open = { stack.add(it) },
-            onBack = back)
-        is Sub.Media -> return MediaScreen(app, top, canEdit = me?.can(if (top.ticketId != null) "tickets.edit" else "inventory.edit") == true,
-            open = { stack.add(it) }, onBack = back)
-        is Sub.Draw -> return DrawScreen(app, top, onBack = back)
-        Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)
-        Sub.Server -> return ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
-        is Sub.Item -> return ItemScreen(app, top.id, canEdit = me?.can("inventory.edit") == true,
-            canDelete = me?.can("inventory.delete") == true, open = { stack.add(it) }, onBack = back)
-        is Sub.EditItem -> return ItemEditScreen(app, top.id, onBack = back, onSaved = { saved ->
-            stack.removeLastOrNull()
-            if (top.id == null) stack.add(Sub.Item(saved))
-        })
-        Sub.Templates -> return TemplatesScreen(app, canEdit = me?.can("templates.edit") == true, open = { stack.add(it) },
-            onBack = back)
-        is Sub.Template -> return TemplateBuilderScreen(app, top.id, top.attachTo, open = { stack.add(it) }, onBack = back,
-            onSaved = { templateId ->
-                stack.removeLastOrNull()
-                val item = top.attachTo
-                if (item != null) scope.launch {
-                    runCatching { app.api.startChecklist(item, templateId) }.getOrNull()?.let { stack.add(Sub.Run(it.id)) }
-                }
+    // Each screen on the stack keeps its own state, scroll position too: going back returns to where you were
+    if (top != null) {
+        holder.SaveableStateProvider("${stack.size}:$top") { androidx.compose.runtime.key(stack.size, top) { when (top) {
+            Sub.Password -> ChangePasswordScreen(app, forced = false, onDone = back)
+            Sub.TwoFactor -> TwoFactorScreen(app, forced = false, onDone = back)
+            Sub.Devices -> DevicesScreen(app, onBack = back)
+            Sub.Users -> UsersScreen(app, open = { stack.add(it) }, onBack = back)
+            Sub.NewUser -> NewUserScreen(app, onBack = back)
+            is Sub.User -> UserScreen(app, top.id, me, onBack = back)
+            is Sub.Ticket -> TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
+                canDelete = me?.can("tickets.delete") == true, myId = me?.id, open = { stack.add(it) }, onBack = back)
+            is Sub.NewTicket -> NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
+                stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
             })
-        is Sub.TryTemplate -> return ChecklistRunScreen(app, null,
-            preview = top.name to kotlinx.serialization.json.Json.parseToJsonElement(top.blocks) as kotlinx.serialization.json.JsonArray,
-            onBack = back)
-        is Sub.Run -> return ChecklistRunScreen(app, top.id, onBack = back)
-        is Sub.Pdf -> return PdfScreen(app, top.id, top.title, onBack = back, url = top.url)
-        Sub.Inbox -> return InboxScreen(app, open = { stack.add(it) }, onBack = back)
-        Sub.PlanSettings -> return PlanSettingsScreen(app, onBack = back)
-        Sub.Statuses -> return StatusesScreen(app, onBack = back)
-        Sub.TicketTemplates -> return TicketTemplatesScreen(app, onBack = back)
-        Sub.Recurring -> return RecurringScreen(app, open = { stack.add(it) }, onBack = back)
-        Sub.ReportDetails -> return ReportDetailsScreen(app, onBack = back)
-        is Sub.Config -> return ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
-        Sub.TimeOnSite -> return TimeOnSiteScreen(app, onBack = back)
-        Sub.Reports -> return ReportsScreen(app, canViewAll = me?.can("time.view_all") == true, onBack = back)
-        Sub.Look -> return LookScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
-        Sub.Offline -> return OfflineScreen(app, me, onBack = back)
-        is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
-            onBack = back)
-        null -> {}
-    } }
+            is Sub.Site -> SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true,
+                canDelete = me?.can("sites.delete") == true, open = { stack.add(it) },
+                onBack = back)
+            is Sub.Media -> MediaScreen(app, top, canEdit = me?.can(if (top.ticketId != null) "tickets.edit" else "inventory.edit") == true,
+                open = { stack.add(it) }, onBack = back)
+            is Sub.Draw -> DrawScreen(app, top, onBack = back)
+            Sub.AppUpdate -> AppUpdateScreen(app, onBack = back)
+            Sub.Server -> ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
+            is Sub.Item -> ItemScreen(app, top.id, canEdit = me?.can("inventory.edit") == true,
+                canDelete = me?.can("inventory.delete") == true, open = { stack.add(it) }, onBack = back)
+            is Sub.EditItem -> ItemEditScreen(app, top.id, onBack = back, onSaved = { saved ->
+                stack.removeLastOrNull()
+                if (top.id == null) stack.add(Sub.Item(saved))
+            })
+            Sub.Templates -> TemplatesScreen(app, canEdit = me?.can("templates.edit") == true, open = { stack.add(it) },
+                onBack = back)
+            is Sub.Template -> TemplateBuilderScreen(app, top.id, top.attachTo, open = { stack.add(it) }, onBack = back,
+                onSaved = { templateId ->
+                    stack.removeLastOrNull()
+                    val item = top.attachTo
+                    if (item != null) scope.launch {
+                        runCatching { app.api.startChecklist(item, templateId) }.getOrNull()?.let { stack.add(Sub.Run(it.id)) }
+                    }
+                })
+            is Sub.TryTemplate -> ChecklistRunScreen(app, null,
+                preview = top.name to kotlinx.serialization.json.Json.parseToJsonElement(top.blocks) as kotlinx.serialization.json.JsonArray,
+                onBack = back)
+            is Sub.Run -> ChecklistRunScreen(app, top.id, onBack = back)
+            is Sub.Pdf -> PdfScreen(app, top.id, top.title, onBack = back, url = top.url)
+            Sub.Inbox -> InboxScreen(app, open = { stack.add(it) }, onBack = back)
+            Sub.PlanSettings -> PlanSettingsScreen(app, onBack = back)
+            is Sub.JobCard -> JobCardScreen(app, top.ticketId, top.number, open = { stack.add(it) }, onBack = back)
+            Sub.Statuses -> StatusesScreen(app, onBack = back)
+            Sub.TicketTemplates -> TicketTemplatesScreen(app, onBack = back)
+            Sub.Recurring -> RecurringScreen(app, open = { stack.add(it) }, onBack = back)
+            Sub.ReportDetails -> ReportDetailsScreen(app, onBack = back)
+            is Sub.Config -> ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
+            Sub.TimeOnSite -> TimeOnSiteScreen(app, onBack = back)
+            Sub.Reports -> ReportsScreen(app, canViewAll = me?.can("time.view_all") == true, onBack = back)
+            Sub.Look -> LookScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
+            Sub.Offline -> OfflineScreen(app, me, onBack = back)
+            is Sub.SharedPlace -> SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
+                onBack = back)
+        } } }
+        return
+    }
 
     Scaffold(
         bottomBar = {
@@ -235,7 +244,8 @@ fun HomeScreen(app: WireTrackApp) {
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             OfflineStrip(app) { stack.add(Sub.Offline) }
-            when (tab) {
+            // Each tab keeps its place too (scroll position, filters) when you switch away and back
+            holder.SaveableStateProvider("tab:${tab.key}") { when (tab) {
                 Tab.More -> MoreTab(app, me, meError, open = { stack.add(it) })
                 Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
                 Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true, open = { stack.add(it) })
@@ -243,7 +253,7 @@ fun HomeScreen(app: WireTrackApp) {
                 Tab.Plan -> PlanTab(app, open = { stack.add(it) })
                 Tab.Time -> if (me?.can("time.track") == false) NoAccess(tab)
                     else TimeTab(app, canViewAll = me?.can("time.view_all") == true, open = { stack.add(it) })
-            }
+            } }
         }
     }
 }

@@ -254,3 +254,28 @@ fun LongTextField(value: String, onChange: (String) -> Unit, modifier: Modifier 
         },
     )
 }
+
+/**
+ * What screens last showed, kept while the app runs. Going back to a screen shows it straight away (and at the same
+ * scroll position) while it refreshes, instead of starting empty and jumping to the top.
+ */
+object ScreenCache {
+    private val map = object : LinkedHashMap<String, Any?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any?>?) = size > 120
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> get(key: String): T? = synchronized(map) { map[key] as T? }
+    fun put(key: String, value: Any?) = synchronized(map) { if (value == null) map.remove(key) else map[key] = value }
+    fun clear() = synchronized(map) { map.clear() }
+}
+
+/** A state that starts from the last thing shown under [key] and keeps the cache up to date. */
+@Composable
+fun <T> rememberCached(key: String, initial: T? = null): androidx.compose.runtime.MutableState<T?> {
+    val state = remember(key) { mutableStateOf(ScreenCache.get<T>(key) ?: initial) }
+    androidx.compose.runtime.LaunchedEffect(key) {
+        androidx.compose.runtime.snapshotFlow { state.value }.collect { ScreenCache.put(key, it) }
+    }
+    return state
+}
