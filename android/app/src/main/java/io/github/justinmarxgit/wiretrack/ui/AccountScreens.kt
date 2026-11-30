@@ -136,7 +136,7 @@ private fun RolePicker(roles: List<RoleInfo>, selected: String?, onSelect: (Stri
 @Composable
 private fun TempPasswordDialog(username: String, password: String, onClose: () -> Unit) {
     val context = LocalContext.current
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = {},
         title = { Text("Temporary password") },
         text = {

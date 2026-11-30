@@ -52,7 +52,7 @@ import io.github.justinmarxgit.wiretrack.data.Look
 import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.launch
 
-private val TAB_NAMES = mapOf("tickets" to "Tickets", "inventory" to "Inventory", "sites" to "Sites", "time" to "Time",
+private val TAB_NAMES = mapOf("tickets" to "Tickets", "inventory" to "Inventory", "sites" to "Sites", "plan" to "Plan", "time" to "Time",
     "more" to "More")
 
 /** Colours, text, size and layout for the signed-in person. Changes show straight away and follow them to every phone. */
@@ -70,7 +70,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
 
     if (importing) {
         var text by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { importing = false }, title = { Text("Use a shared look") },
+        AlertDialog(properties = keepOpen, onDismissRequest = { importing = false }, title = { Text("Use a shared look") },
             text = { OutlinedTextField(text, { text = it }, label = { Text("Paste the look here") }, minLines = 4) },
             confirmButton = {
                 TextButton(onClick = {

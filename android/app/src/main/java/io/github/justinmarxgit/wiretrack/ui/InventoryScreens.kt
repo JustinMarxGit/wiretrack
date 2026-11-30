@@ -74,6 +74,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Drafts
+import io.github.justinmarxgit.wiretrack.data.hadDraft
+import io.github.justinmarxgit.wiretrack.data.rememberDraft
 import io.github.justinmarxgit.wiretrack.data.InvMeta
 import io.github.justinmarxgit.wiretrack.data.Item
 import io.github.justinmarxgit.wiretrack.data.ItemConfig
@@ -175,7 +178,7 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     if (showFilters) FiltersDialog(app, meta, filters, onDismiss = { showFilters = false }) { filters = it; showFilters = false }
     if (naming) {
         var name by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { naming = false }, title = { Text("Save this filter") },
+        AlertDialog(properties = keepOpen, onDismissRequest = { naming = false }, title = { Text("Save this filter") },
             text = { OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Van stock") }, singleLine = true) },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {
@@ -290,7 +293,7 @@ fun ItemThumb(i: Item, size: androidx.compose.ui.unit.Dp = 56.dp) {
     val app = LocalContext.current.applicationContext as WireTrackApp
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small,
         modifier = Modifier.padding(end = 12.dp).size(size)) {
-        if (i.photo != null) coil3.compose.AsyncImage(app.api.thumbUrl(i.photo), contentDescription = i.name,
+        if (i.photo != null) coil3.compose.AsyncImage(app.api.thumbUrl(i.photo, i.photoRev), contentDescription = i.name,
             contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Box(contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Inventory2, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -305,7 +308,7 @@ private fun FiltersDialog(app: WireTrackApp, meta: InvMeta?, current: ItemFilter
     var f by remember { mutableStateOf(current) }
     var sites by remember { mutableStateOf<List<Site>>(emptyList()) }
     LaunchedEffect(Unit) { sites = runCatching { app.api.sites() }.getOrDefault(emptyList()) }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("Filter the inventory") },
         text = {
@@ -435,7 +438,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
         }
     }
     if (i != null && addingConfig) ConfigEditor(app, i.id, null, onDismiss = { addingConfig = false }) { addingConfig = false; reload++ }
-    if (i != null && deleting) AlertDialog(
+    if (i != null && deleting) AlertDialog(properties = keepOpen, 
         onDismissRequest = { deleting = false },
         title = { Text("Delete ${i.name}?") },
         text = { Text("It's removed from the inventory with its history, photos and configurations. This can't be undone.") },
@@ -541,7 +544,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
             if (u.error != null) TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
         }
         if (i.mediaList.isEmpty()) Muted("No photos yet. A photo of the label or serial plate helps later.")
-        else MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name)) }
+        else MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id)) }
 
         // Device configurations
         i.configs?.let { configs ->
@@ -606,7 +609,7 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
     val title = when (action) {
         "allocate" -> "Put on a ticket"; "install" -> "Mark installed"; "move" -> "Move to a stock place"; else -> "Change status"
     }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -680,11 +683,15 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
 fun ConfigEditor(app: WireTrackApp, itemId: String, existing: ItemConfig?, onDismiss: () -> Unit, onSaved: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var body by remember { mutableStateOf(existing?.body ?: "") }
-    var note by remember { mutableStateOf("") }
+    // Kept as a draft while typing: back next time if the window closes before saving
+    val dk = "config:$itemId:${existing?.name ?: "new"}"
+    val restored = hadDraft("$dk:name", "$dk:body", "$dk:note")
+    var name by rememberDraft("$dk:name", existing?.name ?: "")
+    var body by rememberDraft("$dk:body", existing?.body ?: "")
+    var note by rememberDraft("$dk:note")
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    fun clearDraft() = Drafts.clear("$dk:name", "$dk:body", "$dk:note")
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true; error = null
@@ -698,19 +705,22 @@ fun ConfigEditor(app: WireTrackApp, itemId: String, existing: ItemConfig?, onDis
                     n to (context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0))
                 }
                 app.api.saveFileConfig(itemId, name.trim().ifBlank { filename }, note.trim(), filename, bytes)
+                clearDraft()
                 onSaved()
             } catch (e: Exception) { error = e.friendly() } finally { busy = false }
         }
     }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New configuration" else "New version of ${existing.name}") },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DraftHint(restored) { name = existing?.name ?: ""; body = existing?.body ?: ""; note = ""; clearDraft() }
                 if (existing == null) Field(name, { name = it }, "Name", supporting = "e.g. Inverter settings, Router backup")
-                OutlinedTextField(body, { body = it }, label = { Text("Settings (text)") }, minLines = 6,
+                // A fixed height that scrolls inside, so long settings never push Save off the screen
+                OutlinedTextField(body, { body = it }, label = { Text("Settings (text)") }, minLines = 6, maxLines = 12,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth())
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
                 Field(note, { note = it }, "What changed (optional)")
                 if (existing == null || existing.kind == "file") SecondButton(if (busy) "Uploading…" else "Or upload a file instead", {
                     pickFile.launch(arrayOf("*/*"))
@@ -722,7 +732,7 @@ fun ConfigEditor(app: WireTrackApp, itemId: String, existing: ItemConfig?, onDis
             TextButton(enabled = !busy && body.isNotBlank() && (existing != null || name.isNotBlank()), onClick = {
                 busy = true; error = null
                 scope.launch {
-                    try { app.api.saveTextConfig(itemId, name.trim(), body, note.trim()); onSaved() }
+                    try { app.api.saveTextConfig(itemId, name.trim(), body, note.trim()); clearDraft(); onSaved() }
                     catch (e: Exception) { error = e.friendly() } finally { busy = false }
                 }
             }) { Text("Save") }

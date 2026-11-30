@@ -5,6 +5,28 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.6.0",
+        "title": "Working together, your plan, better photos and PDFs",
+        "items": [
+            "Send tickets to each other (with a message). They're told straight away: an Inbox in the app and a "
+            "phone notification. @name in a note tells someone too; follow a ticket to hear about its changes.",
+            "Absorb tickets at the same site: the absorbed ticket closes and stays as it was, and both link to each "
+            "other. Or select several and merge them into a new ticket. Separate again if it was a mistake.",
+            "Every ticket has its whole history in Activity, a Summary (what's done, what still needs doing) and a "
+            "job report PDF to send the customer. Notes given with a part say which part.",
+            "Admins make their own statuses (name, colour, open or closed, order) under More → Ticket statuses.",
+            "Due date and time, Overdue and Due today lists, reminders, tags, sorting, linked tickets, ticket "
+            "templates and recurring tickets (e.g. yearly inspections). Long-press tickets to change many at once.",
+            "The Plan tab: your own to-do list in your order, each at a site and for a ticket, with a calendar "
+            "that also shows your due tickets. A morning summary and a reminder before each to-do, if you want them.",
+            "Photos fill the screen, pinch to zoom, turn left or right, and draw on them (saved as a new photo). "
+            "Sideways photos are straightened automatically.",
+            "PDFs scroll smoothly, page by page, with pinch and double-tap zoom.",
+            "Typing is never lost: tapping outside a window no longer closes it, and unsaved text comes back as a "
+            "draft. Notes and time entries can be changed after saving. Long configurations scroll inside the box.",
+        ],
+    },
+    {
         "version": "0.5.1",
         "title": "Admins can delete sites",
         "items": [

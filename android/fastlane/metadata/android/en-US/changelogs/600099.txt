@@ -1,0 +1,5 @@
+• Send tickets to each other, Inbox and phone notifications, @mentions, followers
+• Absorb and merge tickets at a site; history, summary and job report PDF per ticket
+• Admins make their own statuses; due dates, reminders, tags, templates, recurring tickets, bulk changes
+• Plan tab: your to-do list and calendar, morning summary and reminders
+• Photos: full screen, zoom, turn, draw on them; smoother PDFs; drafts keep what you type

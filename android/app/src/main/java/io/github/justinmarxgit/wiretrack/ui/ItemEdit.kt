@@ -34,6 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Drafts
+import io.github.justinmarxgit.wiretrack.data.hadDraft
+import io.github.justinmarxgit.wiretrack.data.rememberDraft
 import io.github.justinmarxgit.wiretrack.data.FieldDef
 import io.github.justinmarxgit.wiretrack.data.InvCategory
 import io.github.justinmarxgit.wiretrack.data.InvMeta
@@ -55,24 +58,26 @@ import java.util.UUID
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, onBack: () -> Unit) {
+    // A new item keeps what's typed as a draft (back next time if the screen is left before saving)
+    val restored = id == null && hadDraft(*ITEM_DRAFTS.map { "item:new:$it" }.toTypedArray())
     val scope = rememberCoroutineScope()
     var meta by remember { mutableStateOf<InvMeta?>(null) }
     var loaded by remember { mutableStateOf(id == null) }
-    var name by remember { mutableStateOf("") }
+    var name by itemDraft(id, "name")
     var categoryId by remember { mutableStateOf<String?>(null) }
-    var manufacturer by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
-    var partNumber by remember { mutableStateOf("") }
+    var manufacturer by itemDraft(id, "manufacturer")
+    var model by itemDraft(id, "model")
+    var partNumber by itemDraft(id, "partNumber")
     var hasSerial by remember { mutableStateOf(false) }
-    var serial by remember { mutableStateOf("") }
+    var serial by itemDraft(id, "serial")
     var quantity by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("pcs") }
     var status by remember { mutableStateOf("in_stock") }
     var placeId by remember { mutableStateOf<String?>(null) }
     var site by remember { mutableStateOf<Site?>(null) }
-    var spot by remember { mutableStateOf("") }
+    var spot by itemDraft(id, "spot")
     var lowStock by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+    var notes by itemDraft(id, "notes")
     val tags = remember { mutableStateListOf<String>() }
     var newTag by remember { mutableStateOf("") }
     val values = remember { mutableStateMapOf<String, String>() }
@@ -124,6 +129,10 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     if (pickingSite) SitePicker(app, onPick = { site = it; pickingSite = false }, onDismiss = { pickingSite = false })
 
     Page(if (id == null) "Add item" else "Edit item", onBack = onBack) {
+        DraftHint(restored) {
+            name = ""; manufacturer = ""; model = ""; partNumber = ""; serial = ""; spot = ""; notes = ""
+            Drafts.clear(*ITEM_DRAFTS.map { "item:new:$it" }.toTypedArray())
+        }
         ErrorBox(error)
         if (m == null || !loaded) return@Page Loading()
         if (id == null) {
@@ -243,6 +252,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
                     val saved = if (id == null) app.api.createItem(body) else app.api.updateItem(id, body)
                     photos.forEach { app.uploads.addToItem(saved.id, it, video = false) }
                     InvCache.get(app, fresh = true)
+                    if (id == null) Drafts.clear(*ITEM_DRAFTS.map { "item:new:$it" }.toTypedArray())
                     onSaved(saved.id)
                 } catch (e: Exception) { error = e.friendly() } finally { busy = false }
             }
@@ -292,7 +302,7 @@ fun CategoryEditor(app: WireTrackApp, meta: InvMeta?, existing: InvCategory?, on
     val checklists = remember { mutableStateListOf<String>().apply { existing?.checklists?.let { addAll(it) } } }
     var templates by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.ChecklistTemplate>>(emptyList()) }
     LaunchedEffect(Unit) { templates = runCatching { app.api.templates() }.getOrDefault(emptyList()) }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New category" else "Edit ${existing.name}") },
         text = {
@@ -371,7 +381,7 @@ private fun NewPlaceDialog(app: WireTrackApp, onDismiss: () -> Unit, onSaved: (i
     var name by remember { mutableStateOf("") }
     var vehicle by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("New stock place") },
         text = {
@@ -394,3 +404,10 @@ private fun NewPlaceDialog(app: WireTrackApp, onDismiss: () -> Unit, onSaved: (i
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+
+private val ITEM_DRAFTS = listOf("name", "manufacturer", "model", "partNumber", "serial", "spot", "notes")
+
+@Composable
+private fun itemDraft(id: String?, field: String): androidx.compose.runtime.MutableState<String> =
+    if (id == null) rememberDraft("item:new:$field") else remember { mutableStateOf("") }

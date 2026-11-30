@@ -194,12 +194,19 @@ class Api(private val session: Session, val offline: Offline? = null) {
     suspend fun meta() = get<Meta>("/api/meta")
     suspend fun people() = get<List<Person>>("/api/people")
 
-    suspend fun tickets(q: String = "", open: Boolean? = true, assignee: String = "", siteId: String? = null): List<Ticket> {
+    suspend fun tickets(q: String = "", open: Boolean? = true, assignee: String = "", siteId: String? = null,
+                        sort: String = "updated", due: String? = null, following: Boolean = false, tag: String? = null,
+                        sentToMe: Boolean = false): List<Ticket> {
         val params = buildList {
             if (q.isNotBlank()) add("q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
             if (open != null) add("open=$open")
             if (assignee.isNotBlank()) add("assignee=$assignee")
             if (siteId != null) add("site_id=$siteId")
+            if (sort != "updated") add("sort=$sort")
+            if (due != null) add("due=$due")
+            if (following) add("following=true")
+            if (sentToMe) add("sent_to_me=true")
+            if (!tag.isNullOrBlank()) add("tag=" + java.net.URLEncoder.encode(tag, "UTF-8"))
         }
         val list: List<Ticket> = try {
             get("/api/tickets" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
@@ -291,6 +298,49 @@ class Api(private val session: Session, val offline: Offline? = null) {
         }
     }
     suspend fun deleteMedia(id: String) = call("DELETE", "/api/media/$id")
+    suspend fun editNote(id: String, body: String) = send<Note>("PATCH", "/api/notes/$id", buildJsonObject { put("body", body) })
+    suspend fun deleteNote(id: String) = call("DELETE", "/api/notes/$id")
+
+    // Working together -------------------------------------------------------------------------
+
+    suspend fun sendTicket(id: String, userId: String, message: String) = send<Ticket>("POST", "/api/tickets/$id/send",
+        buildJsonObject { put("user_id", userId); put("message", message) })
+    suspend fun absorb(id: String, ids: List<String>) = send<Ticket>("POST", "/api/tickets/$id/absorb",
+        buildJsonObject { put("ticket_ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) })) })
+    suspend fun merge(ids: List<String>, title: String) = send<Ticket>("POST", "/api/tickets/merge", buildJsonObject {
+        put("ticket_ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) })); put("title", title) })
+    suspend fun separate(id: String) = send<Ticket>("POST", "/api/tickets/$id/separate")
+    suspend fun linkTicket(id: String, toId: String, kind: String) = send<JsonObject>("POST", "/api/tickets/$id/links",
+        buildJsonObject { put("to_id", toId); put("kind", kind) })
+    suspend fun unlink(linkId: String) = call("DELETE", "/api/ticket-links/$linkId")
+    suspend fun follow(id: String, on: Boolean) = call(if (on) "POST" else "DELETE", "/api/tickets/$id/follow")
+    suspend fun bulk(body: JsonObject) = send<BulkResult>("POST", "/api/tickets/bulk", body)
+    suspend fun ticketTags() = get<List<String>>("/api/tickets/tags")
+    suspend fun ticketStatuses() = get<Meta>("/api/settings/tickets")
+    suspend fun saveStatuses(body: JsonObject) = send<Meta>("PUT", "/api/settings/tickets", body)
+    fun reportUrl(id: String, photos: Boolean, notes: Boolean) = url("/api/tickets/$id/report.pdf?photos=$photos&notes=$notes")
+    suspend fun reportSettings() = get<ReportSettings>("/api/settings/report")
+    suspend fun saveReportSettings(body: JsonObject) = send<ReportSettings>("PUT", "/api/settings/report", body)
+
+    suspend fun inbox(unread: Boolean = false, afterRev: Long = 0) =
+        get<List<InboxItem>>("/api/inbox?limit=200" + (if (unread) "&unread=true" else "") + (if (afterRev > 0) "&after_rev=$afterRev" else ""))
+    suspend fun inboxCount() = get<InboxCount>("/api/inbox/count")
+    suspend fun markRead(all: Boolean = false, ticketId: String? = null, ids: List<String> = emptyList()) =
+        call("POST", "/api/inbox/read", buildJsonObject {
+            if (all) put("all", true)
+            ticketId?.let { put("ticket_id", it) }
+            if (ids.isNotEmpty()) put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        })
+
+    suspend fun ticketTemplates() = get<List<TicketTemplate>>("/api/ticket-templates")
+    suspend fun saveTicketTemplate(id: String?, body: JsonObject) =
+        if (id == null) send<TicketTemplate>("POST", "/api/ticket-templates", body) else send<TicketTemplate>("PUT", "/api/ticket-templates/$id", body)
+    suspend fun deleteTicketTemplate(id: String) = call("DELETE", "/api/ticket-templates/$id")
+    suspend fun recurring() = get<List<RecurringRule>>("/api/recurring")
+    suspend fun saveRecurring(id: String?, body: JsonObject) =
+        if (id == null) send<RecurringRule>("POST", "/api/recurring", body) else send<RecurringRule>("PUT", "/api/recurring/$id", body)
+    suspend fun deleteRecurring(id: String) = call("DELETE", "/api/recurring/$id")
+    suspend fun runRecurringNow(id: String) = send<Ticket>("POST", "/api/recurring/$id/run-now")
 
     suspend fun sites(q: String = "") = get<List<Site>>("/api/sites" +
         if (q.isBlank()) "" else "?q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
@@ -473,14 +523,68 @@ class Api(private val session: Session, val offline: Offline? = null) {
     suspend fun visits(start: String? = null, end: String? = null) = get<List<Visit>>("/api/visits" +
         listOfNotNull(start?.let { "start=$it" }, end?.let { "end=$it" }).let { if (it.isEmpty()) "" else "?" + it.joinToString("&") })
 
+    // Plan -----------------------------------------------------------------------------------
+
+    suspend fun todos(start: String? = null, end: String? = null, done: Boolean? = null): List<Todo> {
+        val params = listOfNotNull(start?.let { "start=$it" }, end?.let { "end=$it" }, done?.let { "done=$it" })
+        val list = get<List<Todo>>("/api/todos" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+        return withPendingTodos(list)
+    }
+
+    /** To-dos made or ticked without signal show straight away. */
+    private fun withPendingTodos(list: List<Todo>): List<Todo> {
+        var out = list
+        offline?.outbox?.value.orEmpty().forEach { p ->
+            val b = p.body ?: return@forEach
+            when (p.kind) {
+                "todo" -> runCatching { json.decodeFromJsonElement<Todo>(JsonObject(b + mapOf(
+                    "done" to kotlinx.serialization.json.JsonPrimitive(b["done"]?.jsonPrimitive?.booleanOrNull ?: false)))) }
+                    .getOrNull()?.let { t -> if (out.none { it.id == t.id }) out = out + t }
+                "todo_done" -> out = out.map { if (it.id == p.owner) it.copy(done = b["done"]?.jsonPrimitive?.booleanOrNull ?: true) else it }
+            }
+        }
+        return out
+    }
+
+    suspend fun saveTodo(id: String?, body: JsonObject): Todo {
+        if (id != null) return send("PUT", "/api/todos/$id", body)
+        val newId = java.util.UUID.randomUUID().toString()
+        val full = JsonObject(body + ("id" to kotlinx.serialization.json.JsonPrimitive(newId)))
+        return try {
+            send("POST", "/api/todos", full)
+        } catch (e: OfflineException) {
+            if (!queue("POST", "/api/todos", full, "To-do: ${body["title"]?.jsonPrimitive?.contentOrNull}", "todo", newId, newId)) throw e
+            json.decodeFromJsonElement<Todo>(full)
+        }
+    }
+
+    suspend fun tickTodo(id: String, done: Boolean): Todo? {
+        val body = buildJsonObject { put("done", done) }
+        return try {
+            send("POST", "/api/todos/$id/done", body)
+        } catch (e: OfflineException) {
+            if (!queue("POST", "/api/todos/$id/done", body, if (done) "Ticked off a to-do" else "Unticked a to-do", "todo_done", id)) throw e
+            null
+        }
+    }
+
+    suspend fun deleteTodo(id: String) = call("DELETE", "/api/todos/$id")
+    suspend fun reorderTodos(ids: List<String>) = call("POST", "/api/todos/reorder",
+        buildJsonObject { put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) })) })
+    suspend fun calendar(start: String, end: String) = get<CalendarData>("/api/calendar?start=$start&end=$end")
+    suspend fun ticketSummary(id: String) = get<TicketSummary>("/api/tickets/$id/summary")
+
     // Preferences ----------------------------------------------------------------------------
 
     suspend fun prefs() = get<PrefsResponse>("/api/me/prefs")
     suspend fun savePrefs(prefs: JsonObject) = send<JsonObject>("PUT", "/api/me/prefs", buildJsonObject { put("prefs", prefs) })
     suspend fun saveDefaultLook(look: JsonObject) = send<JsonObject>("PUT", "/api/settings/look", look)
 
-    fun thumbUrl(mediaId: String) = url("/api/media/$mediaId/thumb")
-    fun fileUrl(mediaId: String) = url("/api/media/$mediaId/file")
+    // The version in the address makes a turned (rotated) photo load fresh instead of from the phone's cache
+    fun thumbUrl(mediaId: String, rev: Long? = null) = url("/api/media/$mediaId/thumb" + (rev?.takeIf { it > 0 }?.let { "?v=$it" } ?: ""))
+    fun fileUrl(mediaId: String, rev: Long? = null) = url("/api/media/$mediaId/file" + (rev?.takeIf { it > 0 }?.let { "?v=$it" } ?: ""))
+    suspend fun rotateMedia(id: String, degrees: Int) = send<MediaItem>("POST", "/api/media/$id/rotate",
+        buildJsonObject { put("degrees", degrees) })
 
     /** Multipart upload; the id makes a retry harmless (the server returns what already arrived). */
     suspend fun uploadMedia(target: String, id: String, file: java.io.File, contentType: String,

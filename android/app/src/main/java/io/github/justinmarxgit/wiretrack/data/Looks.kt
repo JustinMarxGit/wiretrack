@@ -41,9 +41,13 @@ data class Look(
     val ticketCardAssignee: Boolean = true,
 ) {
     companion object {
-        val DEFAULT_TABS = listOf("tickets", "inventory", "sites", "time", "more")
+        val DEFAULT_TABS = listOf("tickets", "inventory", "sites", "plan", "time", "more")
     }
 }
+
+/** Plan reminders, per person: a morning summary at a time, and a reminder some minutes before a timed to-do. */
+@Serializable
+data class PlanSettings(val morning: String? = null, val beforeMinutes: Int? = null)
 
 @Serializable
 data class SavedFilter(val name: String, val filters: Map<String, String> = emptyMap())
@@ -63,6 +67,22 @@ class Looks(context: Context, private val api: () -> Api) {
     private val _filters = MutableStateFlow(savedFilters())
     val filters: StateFlow<List<SavedFilter>> = _filters.asStateFlow()
 
+    private val _plan = MutableStateFlow(planSettings())
+    val plan: StateFlow<PlanSettings> = _plan.asStateFlow()
+
+    /** Called after the plan settings change here or arrive from the server (another phone). */
+    var onPlanChanged: (() -> Unit)? = null
+
+    private fun planSettings(): PlanSettings = runCatching {
+        prefs["plan"]?.let { json.decodeFromJsonElement(PlanSettings.serializer(), it) }
+    }.getOrNull() ?: PlanSettings()
+
+    fun setPlan(p: PlanSettings) {
+        prefs = JsonObject(prefs + ("plan" to json.encodeToJsonElement(p)))
+        publish()
+        push()
+    }
+
     private fun parse(text: String?): JsonObject =
         runCatching { text?.let { json.parseToJsonElement(it).jsonObject } }.getOrNull() ?: JsonObject(emptyMap())
 
@@ -79,6 +99,8 @@ class Looks(context: Context, private val api: () -> Api) {
         store.edit().putString("prefs", prefs.toString()).putString("default", defaultLook.toString()).apply()
         _look.value = effective()
         _filters.value = savedFilters()
+        val p = planSettings()
+        if (p != _plan.value) { _plan.value = p; onPlanChanged?.invoke() }
     }
 
     /** Fetches the latest from the server (another phone may have changed it). */

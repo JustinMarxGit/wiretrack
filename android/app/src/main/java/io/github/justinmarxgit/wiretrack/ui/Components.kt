@@ -177,3 +177,18 @@ fun Loading() {
 fun Muted(text: String) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 }
+
+
+/** Dialogs stay open when the screen outside them is tapped, so typed text isn't lost by a slip. */
+val keepOpen = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false)
+
+/** "Your unsaved text is back", with a way to start over. */
+@Composable
+fun DraftHint(shown: Boolean, onDiscard: () -> Unit) {
+    if (!shown) return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Your unsaved text from last time is back.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        androidx.compose.material3.TextButton(onClick = onDiscard) { Text("Start over") }
+    }
+}

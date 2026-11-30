@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +89,7 @@ fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, onChanged: ()
 
     shown?.let { l ->
         SecureWhileShown()
-        AlertDialog(
+        AlertDialog(properties = keepOpen, 
             onDismissRequest = { shown = null },
             title = { Text(l.label) },
             text = {
@@ -143,7 +145,7 @@ private fun LoginDialog(existing: DeviceLogin?, onDismiss: () -> Unit, onSave: (
     var address by remember { mutableStateOf(existing?.address ?: "") }
     var note by remember { mutableStateOf(existing?.note ?: "") }
     SecureWhileShown()
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New login" else "Edit ${existing.label}") },
         text = {
@@ -187,7 +189,7 @@ fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub
         }
         var title by remember(uri) { mutableStateOf(name.substringBeforeLast(".")) }
         var share by remember(uri) { mutableStateOf(item.manufacturer.isNotBlank() && item.model.isNotBlank()) }
-        AlertDialog(
+        AlertDialog(properties = keepOpen, 
             onDismissRequest = { picked = null },
             title = { Text("Add document") },
             text = {
@@ -249,7 +251,7 @@ fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub
     }
 }
 
-private suspend fun download(context: android.content.Context, app: WireTrackApp, d: ItemDocument): File = withContext(Dispatchers.IO) {
+internal suspend fun download(context: android.content.Context, app: WireTrackApp, d: ItemDocument): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "media").apply { mkdirs() }
     val out = File(dir, "${d.id}-${d.filename.filter { it.isLetterOrDigit() || it in "._-" }}")
     if (!out.exists() || out.length() != d.size) {
@@ -271,55 +273,4 @@ private suspend fun openExternally(context: android.content.Context, app: WireTr
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Open ${d.filename}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-/** PDFs open right here, drawn by Android's own PDF engine; pinch to zoom. */
-@Composable
-fun PdfScreen(app: WireTrackApp, docId: String, title: String, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val pages = remember { mutableStateListOf<Bitmap>() }
-    var error by remember { mutableStateOf<String?>(null) }
-    var count by remember { mutableStateOf(0) }
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val width = context.resources.displayMetrics.widthPixels
-
-    LaunchedEffect(docId) {
-        try {
-            val file = download(context, app, ItemDocument(docId, title, contentType = "application/pdf", size = -1))
-            withContext(Dispatchers.IO) {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                    PdfRenderer(fd).use { pdf ->
-                        count = pdf.pageCount
-                        for (i in 0 until pdf.pageCount) {
-                            pdf.openPage(i).use { page ->
-                                val w = (width * 1.5f).toInt()  // a little extra for zooming in
-                                val h = (w.toFloat() * page.height / page.width).toInt()
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                withContext(Dispatchers.Main) { pages.add(bmp) }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) { error = "This PDF can't be shown: ${e.friendly()}" }
-    }
-    val zoom = rememberTransformableState { z, pan, _ ->
-        scale = (scale * z).coerceIn(1f, 5f)
-        offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
-    }
-    Page(title, onBack = onBack) {
-        ErrorBox(error)
-        if (pages.isEmpty() && error == null) Loading()
-        if (count > 0) Muted("$count page${if (count == 1) "" else "s"} · pinch to zoom")
-        Column(Modifier.fillMaxWidth().transformable(zoom).graphicsLayer(scaleX = scale, scaleY = scale,
-            translationX = offset.x, translationY = offset.y), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            pages.forEach { bmp ->
-                Surface(shape = MaterialTheme.shapes.small, shadowElevation = 2.dp) {
-                    Image(bmp.asImageBitmap(), null, Modifier.fillMaxWidth().background(Color.White))
-                }
-            }
-        }
-    }
-}
 

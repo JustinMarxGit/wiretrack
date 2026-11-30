@@ -294,7 +294,7 @@ private fun DeleteSiteDialog(app: WireTrackApp, id: String, name: String, onDism
     LaunchedEffect(id) { usage = runCatching { app.api.siteUsage(id) }.getOrNull() }
     val matches = typed.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").equals(
         name.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "), ignoreCase = true)
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("Delete $name?") },
         text = {

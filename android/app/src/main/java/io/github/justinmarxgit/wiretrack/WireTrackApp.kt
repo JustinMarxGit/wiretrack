@@ -21,6 +21,14 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
     val uploads by lazy { Uploads(this, api) }
     val looks by lazy { Looks(this) { api } }
     val tracker by lazy { SiteTracker(this) }
+    val alerts by lazy { io.github.justinmarxgit.wiretrack.data.Alerts(this) }
+    val planAlarms by lazy { io.github.justinmarxgit.wiretrack.data.PlanAlarms(this) }
+
+    /** Open the Plan tab (a tapped plan notification) */
+    val openPlan = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** A ticket to open, from a tapped phone notification */
+    val openTicket = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val appUpdates by lazy { AppUpdates(this) }
 
     /** wiretrack://auth/callback links from the browser after single sign-on */
@@ -31,10 +39,14 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        io.github.justinmarxgit.wiretrack.data.Drafts.init(this)
         session.onSignOut = { wipe ->
             if (wipe) offline.wipe() else offline.clearCache()
             looks.forget()
             tracker.signedOut()
+            alerts.signedOut()
+            planAlarms.signedOut()
+            io.github.justinmarxgit.wiretrack.data.Drafts.clearAll()
         }
         // Back online: send what waited, retry uploads, refresh the offline copy
         offline.onReconnect = {
@@ -45,6 +57,7 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
             }
         }
         offline.watchNetwork()
+        looks.onPlanChanged = { planAlarms.schedule() }
         tracker.resume()
     }
 

@@ -40,6 +40,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
+        if (intent?.getBooleanExtra(io.github.justinmarxgit.wiretrack.data.PlanAlarms.EXTRA_PLAN, false) == true &&
+            intent.getStringExtra(io.github.justinmarxgit.wiretrack.data.Alerts.EXTRA_TICKET) == null) {
+            (application as WireTrackApp).openPlan.value = true
+            return
+        }
+        intent?.getStringExtra(io.github.justinmarxgit.wiretrack.data.Alerts.EXTRA_TICKET)?.let {
+            (application as WireTrackApp).openTicket.value = it
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND) {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let { (application as WireTrackApp).sharedPlace.value = it }
             return

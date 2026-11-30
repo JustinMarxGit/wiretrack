@@ -316,7 +316,7 @@ private fun AddSiteHereDialog(app: WireTrackApp, point: GeoPoint, onDismiss: () 
     LaunchedEffect(point) {
         Places.addressOf(point.latitude, point.longitude)?.let { if (address.isBlank()) address = it }
     }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("New site here") },
         text = {

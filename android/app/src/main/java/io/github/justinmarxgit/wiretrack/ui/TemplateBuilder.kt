@@ -304,7 +304,7 @@ fun TemplateBuilderScreen(app: WireTrackApp, id: String?, attachTo: String?, ope
     val problems = remember(json) { if (blocks.isEmpty()) emptyList() else Checklist.validate(json) }
 
     when (val e = editing) {
-        is Editing.AddE -> AlertDialog(
+        is Editing.AddE -> AlertDialog(properties = keepOpen, 
             onDismissRequest = { editing = null },
             title = { Text("Add") },
             text = {
@@ -519,7 +519,7 @@ private fun StepDialog(step: Block.Step, earlier: List<Block.Step>, fieldKeys: L
                        onCondition: (Cond?, (Cond?) -> Unit) -> Unit, onDismiss: () -> Unit, onSave: (Block.Step) -> Unit) {
     var s by remember { mutableStateOf(step) }
     var options by remember { mutableStateOf(step.options.joinToString(", ")) }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(if (step.label.isBlank()) "New step" else "Edit step") },
         text = {
@@ -566,7 +566,7 @@ private fun StepDialog(step: Block.Step, earlier: List<Block.Step>, fieldKeys: L
 private fun RepeatDialog(r: Block.Repeat, numberSteps: List<Block.Step>, onDismiss: () -> Unit, onSave: (Block.Repeat) -> Unit) {
     var label by remember { mutableStateOf(r.label) }
     var times by remember { mutableStateOf(r.times) }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("Repeat") },
         text = {
@@ -601,7 +601,7 @@ private fun ConditionDialog(title: String, initial: Cond?, steps: List<Block.Ste
             null -> Cond.Group("all", listOf(Cond.Compare("eq", steps.lastOrNull()?.let { Operand.Step(it.id) } ?: Operand.Field("manufacturer"), Operand.Value(""))))
         })
     }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

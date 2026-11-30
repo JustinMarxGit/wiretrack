@@ -68,6 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.justinmarxgit.wiretrack.WireTrackApp
+import io.github.justinmarxgit.wiretrack.data.Drafts
+import io.github.justinmarxgit.wiretrack.data.hadDraft
+import io.github.justinmarxgit.wiretrack.data.rememberDraft
 import io.github.justinmarxgit.wiretrack.data.Ticket
 import io.github.justinmarxgit.wiretrack.data.TimeEntry
 import io.github.justinmarxgit.wiretrack.data.TimeReport
@@ -267,7 +270,7 @@ fun TicketPickDialog(app: WireTrackApp, title: String, onDismiss: () -> Unit, on
         if (q.isNotEmpty()) delay(250)
         list = runCatching { app.api.tickets(q, open = true) }.getOrNull() ?: emptyList()
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, confirmButton = {},
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(title) }, confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -314,7 +317,7 @@ private fun DateTimeRow(label: String, value: ZonedDateTime, onChange: (ZonedDat
     }
     if (pickTime) {
         val state = rememberTimePickerState(value.hour, value.minute, is24Hour = true)
-        AlertDialog(onDismissRequest = { pickTime = false }, text = { TimePicker(state) },
+        AlertDialog(properties = keepOpen, onDismissRequest = { pickTime = false }, text = { TimePicker(state) },
             confirmButton = {
                 TextButton(onClick = { onChange(value.with(LocalTime.of(state.hour, state.minute))); pickTime = false }) {
                     Text("OK")
@@ -343,14 +346,15 @@ fun EntryDialog(app: WireTrackApp, entry: TimeEntry?, presetTicket: Ticket?, onD
         Ticket(id = it, number = entry.ticketNumber ?: "", title = entry.ticketTitle ?: "") }) }
     var start by remember { mutableStateOf(entry?.let { local(it.startedAt) } ?: nowZ.minusHours(1)) }
     var end by remember { mutableStateOf(entry?.endedAt?.let { local(it) } ?: nowZ) }
-    var note by remember { mutableStateOf(entry?.note ?: "") }
+    val dk = "time:${entry?.id ?: presetTicket?.id ?: "new"}:note"
+    var note by rememberDraft(dk, entry?.note ?: "")
     var picking by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     if (picking) TicketPickDialog(app, "Which ticket?", onDismiss = { picking = false }) { ticket = it; picking = false }
 
-    AlertDialog(onDismissRequest = onDismiss,
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss,
         title = { Text(if (entry == null) "Add time" else "Change time") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -376,6 +380,7 @@ fun EntryDialog(app: WireTrackApp, entry: TimeEntry?, presetTicket: Ticket?, onD
                     try {
                         app.api.saveTimeEntry(entry?.id, entryBody(ticket, entry?.siteId, start, end, note.trim(),
                             entry?.source ?: "manual"), "Time: ${ticket?.number ?: "no ticket"}")
+                        Drafts.clear(dk)
                         onDone()
                     } catch (e: Exception) { error = e.friendly(); busy = false }
                 }
@@ -398,7 +403,7 @@ private fun SuggestionDialog(app: WireTrackApp, s: TimeSuggestion, onDismiss: ()
 
     if (picking) TicketPickDialog(app, "Which ticket?", onDismiss = { picking = false }) { other = it; picking = false }
 
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Time at ${s.site}") },
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Time at ${s.site}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DateTimeRow("Start", start) { start = it }
@@ -454,6 +459,7 @@ fun TicketTime(app: WireTrackApp, ticket: Ticket) {
     var reload by remember { mutableStateOf(0) }
     var adding by remember { mutableStateOf(false) }
     var using by remember { mutableStateOf<TimeSuggestion?>(null) }
+    var editing by remember { mutableStateOf<TimeEntry?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(ticket.id, reload) {
         entries = runCatching { app.api.timeEntries(ticketId = ticket.id) }.getOrNull()
@@ -462,6 +468,7 @@ fun TicketTime(app: WireTrackApp, ticket: Ticket) {
     }
     val list = entries ?: return  // no time permission: no time section
     if (adding) EntryDialog(app, null, ticket, onDismiss = { adding = false }) { adding = false; reload++ }
+    editing?.let { e -> EntryDialog(app, e, ticket, onDismiss = { editing = null }) { editing = null; reload++ } }
     using?.let { s ->
         // Opened from this ticket: it's ticked first
         val first = s.copy(tickets = listOf(io.github.justinmarxgit.wiretrack.data.SuggestionTicket(ticket.id, ticket.number,
@@ -492,8 +499,12 @@ fun TicketTime(app: WireTrackApp, ticket: Ticket) {
             }
         }
     }
-    list.take(5).forEach { e ->
-        Muted("${local(e.startedAt).format(DAY)} · ${span(e.startedAt, e.endedAt)} · ${duration(e.minutes)} · ${e.user}")
+    // Tap one to change its times or note
+    list.take(8).forEach { e ->
+        Column(Modifier.fillMaxWidth().clickable(enabled = !e.running) { editing = e }.padding(vertical = 4.dp)) {
+            Muted("${local(e.startedAt).format(DAY)} · ${span(e.startedAt, e.endedAt)} · ${duration(e.minutes)} · ${e.user}")
+            if (e.note.isNotBlank()) Text(e.note, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 

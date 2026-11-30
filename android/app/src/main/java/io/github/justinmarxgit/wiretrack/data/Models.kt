@@ -119,7 +119,7 @@ data class TempPassword(@SerialName("temporary_password") val temporaryPassword:
 data class Ref(val id: String, val name: String)
 
 @Serializable
-data class StatusDef(val key: String, val label: String, val closed: Boolean = false)
+data class StatusDef(val key: String = "", val label: String, val closed: Boolean = false, val color: String = "#6B6A64")
 
 @Serializable
 data class Meta(val statuses: List<StatusDef> = emptyList(), val priorities: List<String> = emptyList())
@@ -149,9 +149,15 @@ data class Note(
     @SerialName("author_id") val authorId: String? = null,
     val body: String,
     val visibility: String = "internal",
+    /** The part this note was written with (added to or installed on the ticket) */
+    val part: NotePart? = null,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("edited_at") val editedAt: String? = null,
 )
+
+@Serializable
+data class NotePart(val id: String, val name: String, val amount: String = "", val installed: Boolean = false,
+                    val spot: String? = null, val serial: String? = null)
 
 @Serializable
 data class MediaItem(
@@ -165,6 +171,7 @@ data class MediaItem(
     val caption: String = "",
     @SerialName("has_thumb") val hasThumb: Boolean = false,
     @SerialName("created_at") val createdAt: String = "",
+    val rev: Long = 0,
 )
 
 @Serializable
@@ -183,9 +190,59 @@ data class Ticket(
     @SerialName("closed_at") val closedAt: String? = null,
     val notes: Int = 0,
     val media: Int = 0,
+    @SerialName("due_date") val dueDate: String? = null,
+    @SerialName("due_time") val dueTime: String? = null,
+    val overdue: Boolean = false,
+    val tags: List<String> = emptyList(),
+    @SerialName("absorbed_into") val absorbedInto: TicketBrief? = null,
+    val absorbed: List<TicketBrief> = emptyList(),
+    val links: List<TicketLinkInfo> = emptyList(),
+    val history: List<TicketEvent> = emptyList(),
+    val following: Boolean = false,
+    val followers: List<String> = emptyList(),
     @SerialName("notes_list") val notesList: List<Note> = emptyList(),
     @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
 )
+
+@Serializable
+data class TicketBrief(val id: String, val number: String, val title: String = "", val status: String = "")
+
+@Serializable
+data class TicketLinkInfo(val id: String, val kind: String, val ticket: TicketBrief)
+
+@Serializable
+data class TicketEvent(val id: String, val action: String, val actor: String = "",
+                       val details: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+                       @SerialName("created_at") val createdAt: String = "")
+
+@Serializable
+data class InboxItem(val id: String, val kind: String, val title: String, val body: String = "", val actor: String = "",
+                     @SerialName("ticket_id") val ticketId: String? = null,
+                     @SerialName("ticket_number") val ticketNumber: String? = null,
+                     @SerialName("created_at") val createdAt: String = "", val read: Boolean = false, val rev: Long = 0)
+
+@Serializable
+data class InboxCount(val unread: Int = 0, @SerialName("latest_rev") val latestRev: Long = 0)
+
+@Serializable
+data class TicketTemplate(val id: String, val name: String, val title: String, val description: String = "",
+                          val priority: String = "normal", val tags: List<String> = emptyList())
+
+@Serializable
+data class RecurringRule(
+    val id: String, val name: String, val title: String, val description: String = "", val priority: String = "normal",
+    val tags: List<String> = emptyList(), @SerialName("site_id") val siteId: String? = null, val site: String? = null,
+    @SerialName("assignee_id") val assigneeId: String? = null, val assignee: String? = null, val every: Int = 1,
+    val unit: String = "month", @SerialName("next_on") val nextOn: String, val active: Boolean = true,
+    @SerialName("last_ticket_id") val lastTicketId: String? = null,
+)
+
+@Serializable
+data class ReportSettings(val company: String = "", val address: String = "", val phone: String = "",
+                          val email: String = "", val footer: String = "")
+
+@Serializable
+data class BulkResult(val changed: Int = 0, val results: List<kotlinx.serialization.json.JsonObject> = emptyList())
 
 // Server updates --------------------------------------------------------------------------------
 
@@ -294,6 +351,7 @@ data class Item(
     @SerialName("media_list") val mediaList: List<MediaItem> = emptyList(),
     val configs: List<ItemConfig>? = null,
     val photo: String? = null,
+    @SerialName("photo_rev") val photoRev: Long? = null,
     val checklists: List<RunSummary> = emptyList(),
     val logins: List<DeviceLogin>? = null,
     val documents: List<ItemDocument> = emptyList(),
@@ -409,3 +467,40 @@ data class PrefsResponse(val prefs: kotlinx.serialization.json.JsonObject = kotl
 @Serializable
 data class SiteUsage(val tickets: Int = 0, val items: Int = 0, @SerialName("time_entries") val timeEntries: Int = 0,
                      val photos: Int = 0)
+
+// Plan ------------------------------------------------------------------------------------------
+
+@Serializable
+data class Todo(
+    val id: String,
+    val title: String,
+    val note: String = "",
+    val day: String? = null,
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("duration_min") val durationMin: Int? = null,
+    val position: Int = 0,
+    @SerialName("site_id") val siteId: String? = null,
+    val site: String? = null,
+    @SerialName("ticket_id") val ticketId: String? = null,
+    @SerialName("ticket_number") val ticketNumber: String? = null,
+    @SerialName("ticket_title") val ticketTitle: String? = null,
+    val done: Boolean = false,
+)
+
+@Serializable
+data class DueTicket(val id: String, val number: String, val title: String, @SerialName("due_date") val dueDate: String,
+                     @SerialName("due_time") val dueTime: String? = null, val site: String? = null,
+                     val status: String = "", val overdue: Boolean = false)
+
+@Serializable
+data class CalendarData(val todos: List<Todo> = emptyList(), val due: List<DueTicket> = emptyList())
+
+@Serializable
+data class TicketSummary(
+    val number: String, val title: String, val status: String, val closed: Boolean = false,
+    val assignee: String? = null, val overdue: Boolean = false, val done: List<String> = emptyList(),
+    val todo: List<String> = emptyList(), @SerialName("time_minutes") val timeMinutes: Int = 0,
+    @SerialName("worked_by") val workedBy: List<String> = emptyList(), val notes: Int = 0, val photos: Int = 0,
+    @SerialName("last_note") val lastNote: kotlinx.serialization.json.JsonObject? = null,
+    @SerialName("last_change") val lastChange: kotlinx.serialization.json.JsonObject? = null,
+)

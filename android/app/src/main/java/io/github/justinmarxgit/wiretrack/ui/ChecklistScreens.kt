@@ -290,7 +290,7 @@ fun TemplatePicker(app: WireTrackApp, canCreate: Boolean, onNew: () -> Unit, onD
     var templates by remember { mutableStateOf<List<ChecklistTemplate>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { try { templates = app.api.templates() } catch (e: Exception) { error = e.friendly() } }
-    AlertDialog(
+    AlertDialog(properties = keepOpen, 
         onDismissRequest = onDismiss,
         title = { Text("Add a checklist") },
         text = {
@@ -344,7 +344,7 @@ private fun SignatureDialog(onDismiss: () -> Unit, onDone: (String, ByteArray) -
     var name by remember { mutableStateOf("") }
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val ink = MaterialTheme.colorScheme.onSurface
-    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Signature") },
+    androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Signature") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name of the person signing") }, singleLine = true)

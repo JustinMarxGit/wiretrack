@@ -10,9 +10,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.ConfirmationNumber
@@ -66,7 +72,10 @@ sealed interface Sub {
     data class Ticket(val id: String) : Sub
     data class NewTicket(val site: io.github.justinmarxgit.wiretrack.data.Site?) : Sub
     data class Site(val id: String?) : Sub
-    data class Media(val id: String, val kind: String, val number: String) : Sub
+    /** A photo or video; ticketId/itemId: what it belongs to (drawing on it saves a new photo there) */
+    data class Media(val id: String, val kind: String, val number: String, val rev: Long = 0,
+                     val ticketId: String? = null, val itemId: String? = null) : Sub
+    data class Draw(val mediaId: String, val rev: Long, val number: String, val ticketId: String?, val itemId: String?) : Sub
     data object AppUpdate : Sub
     data object Server : Sub
     data class SharedPlace(val text: String) : Sub
@@ -78,7 +87,14 @@ sealed interface Sub {
     data class Template(val id: String?, val attachTo: String?) : Sub
     data class TryTemplate(val name: String, val blocks: String) : Sub
     data class Run(val id: String) : Sub
-    data class Pdf(val id: String, val title: String) : Sub
+    /** url: a PDF the server makes on request (a job report) instead of a stored document */
+    data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
+    data object Inbox : Sub
+    data object PlanSettings : Sub
+    data object Statuses : Sub
+    data object TicketTemplates : Sub
+    data object Recurring : Sub
+    data object ReportDetails : Sub
     data object TimeOnSite : Sub
     data object Reports : Sub
     data object Look : Sub
@@ -89,6 +105,7 @@ private enum class Tab(val key: String, val label: String, val icon: ImageVector
     Tickets("tickets", "Tickets", Icons.Outlined.ConfirmationNumber),
     Inventory("inventory", "Inventory", Icons.Outlined.Inventory2),
     Sites("sites", "Sites", Icons.Outlined.LocationOn),
+    Plan("plan", "Plan", Icons.AutoMirrored.Outlined.EventNote),
     Time("time", "Time", Icons.Outlined.AccessTime),
     More("more", "More", Icons.Outlined.MoreHoriz),
 }
@@ -118,6 +135,24 @@ fun HomeScreen(app: WireTrackApp) {
     }
     val sent by app.offline.sent.collectAsState()
     LaunchedEffect(sent) { if (sent > 0) refresh++ }
+    // Inbox: checked every 30 s while open, every ~15 min in the background; a tapped notification opens its ticket
+    val askNotifications = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        MetaCache.refresh(app)
+        app.alerts.watch()
+        app.alerts.schedule()
+        if (android.os.Build.VERSION.SDK_INT >= 33) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val openPlan by app.openPlan.collectAsState()
+    LaunchedEffect(openPlan) { if (openPlan) { stack.clear(); tab = Tab.Plan; app.openPlan.value = false } }
+    LaunchedEffect(Unit) { app.planAlarms.refresh() }
+    val openTicket by app.openTicket.collectAsState()
+    LaunchedEffect(openTicket) {
+        openTicket?.let { id ->
+            stack.add(Sub.Ticket(id)); app.openTicket.value = null
+        }
+    }
     val back: () -> Unit = { stack.removeLastOrNull(); refresh++ }
     LaunchedEffect(stack.size) {
         BuilderDrafts.keepOnly(stack.filterIsInstance<Sub.Template>().map { BuilderDrafts.key(it.id, it.attachTo) })
@@ -129,7 +164,9 @@ fun HomeScreen(app: WireTrackApp) {
     }
     BackHandler(enabled = stack.isNotEmpty()) { back() }
 
-    when (val top = stack.lastOrNull()) {
+    // Each screen on the stack gets its own state, so going from one ticket to another shows the new one
+    val top = stack.lastOrNull()
+    androidx.compose.runtime.key(stack.size, top) { when (top) {
         Sub.Password -> return ChangePasswordScreen(app, forced = false, onDone = back)
         Sub.TwoFactor -> return TwoFactorScreen(app, forced = false, onDone = back)
         Sub.Devices -> return DevicesScreen(app, onBack = back)
@@ -137,14 +174,16 @@ fun HomeScreen(app: WireTrackApp) {
         Sub.NewUser -> return NewUserScreen(app, onBack = back)
         is Sub.User -> return UserScreen(app, top.id, me, onBack = back)
         is Sub.Ticket -> return TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
-            canDelete = me?.can("tickets.delete") == true, open = { stack.add(it) }, onBack = back)
+            canDelete = me?.can("tickets.delete") == true, myId = me?.id, open = { stack.add(it) }, onBack = back)
         is Sub.NewTicket -> return NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
             stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
         })
         is Sub.Site -> return SiteScreen(app, top.id, canEdit = me?.can("sites.edit") == true,
             canDelete = me?.can("sites.delete") == true, open = { stack.add(it) },
             onBack = back)
-        is Sub.Media -> return MediaScreen(app, top.id, top.kind, top.number, onBack = back)
+        is Sub.Media -> return MediaScreen(app, top, canEdit = me?.can(if (top.ticketId != null) "tickets.edit" else "inventory.edit") == true,
+            open = { stack.add(it) }, onBack = back)
+        is Sub.Draw -> return DrawScreen(app, top, onBack = back)
         Sub.AppUpdate -> return AppUpdateScreen(app, onBack = back)
         Sub.Server -> return ServerScreen(app, isAdmin = me?.can("settings.manage") == true, onBack = back)
         is Sub.Item -> return ItemScreen(app, top.id, canEdit = me?.can("inventory.edit") == true,
@@ -167,7 +206,13 @@ fun HomeScreen(app: WireTrackApp) {
             preview = top.name to kotlinx.serialization.json.Json.parseToJsonElement(top.blocks) as kotlinx.serialization.json.JsonArray,
             onBack = back)
         is Sub.Run -> return ChecklistRunScreen(app, top.id, onBack = back)
-        is Sub.Pdf -> return PdfScreen(app, top.id, top.title, onBack = back)
+        is Sub.Pdf -> return PdfScreen(app, top.id, top.title, onBack = back, url = top.url)
+        Sub.Inbox -> return InboxScreen(app, open = { stack.add(it) }, onBack = back)
+        Sub.PlanSettings -> return PlanSettingsScreen(app, onBack = back)
+        Sub.Statuses -> return StatusesScreen(app, onBack = back)
+        Sub.TicketTemplates -> return TicketTemplatesScreen(app, onBack = back)
+        Sub.Recurring -> return RecurringScreen(app, open = { stack.add(it) }, onBack = back)
+        Sub.ReportDetails -> return ReportDetailsScreen(app, onBack = back)
         is Sub.Config -> return ConfigScreen(app, top.itemId, top.name, canEdit = me?.can("inventory.edit") == true, onBack = back)
         Sub.TimeOnSite -> return TimeOnSiteScreen(app, onBack = back)
         Sub.Reports -> return ReportsScreen(app, canViewAll = me?.can("time.view_all") == true, onBack = back)
@@ -176,7 +221,7 @@ fun HomeScreen(app: WireTrackApp) {
         is Sub.SharedPlace -> return SharedPlaceScreen(app, top.text, open = { stack.removeLastOrNull(); stack.add(it) },
             onBack = back)
         null -> {}
-    }
+    } }
 
     Scaffold(
         bottomBar = {
@@ -195,6 +240,7 @@ fun HomeScreen(app: WireTrackApp) {
                 Tab.Tickets -> TicketsTab(app, canCreate = me?.can("tickets.create") == true, open = { stack.add(it) })
                 Tab.Inventory -> InventoryTab(app, canEdit = me?.can("inventory.edit") == true, open = { stack.add(it) })
                 Tab.Sites -> SitesTab(app, canEdit = me?.can("sites.edit") == true, open = { stack.add(it) })
+                Tab.Plan -> PlanTab(app, open = { stack.add(it) })
                 Tab.Time -> if (me?.can("time.track") == false) NoAccess(tab)
                     else TimeTab(app, canViewAll = me?.can("time.view_all") == true, open = { stack.add(it) })
             }
@@ -245,9 +291,16 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             MenuRow("Working offline", app.offline.outbox.collectAsState().value.size.let {
                 if (it > 0) "$it change${if (it == 1) "" else "s"} waiting to send" else "Saved on this phone, sent when online"
             }, Icons.Outlined.CloudOff) { open(Sub.Offline) }
-            if (me.can("users.manage")) {
-                HorizontalDivider()
-                MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
+            MenuRow("Inbox", "Tickets sent to you, @mentions, reminders", Icons.Outlined.Notifications) { open(Sub.Inbox) }
+            if (me.can("templates.edit")) MenuRow("Ticket templates", "Common jobs to start new tickets from",
+                Icons.Outlined.ContentCopy) { open(Sub.TicketTemplates) }
+            if (me.can("tickets.create")) MenuRow("Recurring tickets", "Made automatically, e.g. yearly inspections",
+                Icons.Outlined.EventRepeat) { open(Sub.Recurring) }
+            if (me.can("users.manage") || me.can("settings.manage")) HorizontalDivider()
+            if (me.can("users.manage")) MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
+            if (me.can("settings.manage")) {
+                MenuRow("Ticket statuses", "Add, rename, colour and order statuses", Icons.AutoMirrored.Outlined.Label) { open(Sub.Statuses) }
+                MenuRow("Job report details", "Your company on job reports", Icons.Outlined.Description) { open(Sub.ReportDetails) }
             }
         }
         HorizontalDivider()
@@ -263,7 +316,7 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             app.offline.wipe()
             app.session.signOut()
         }
-        if (confirmSignOut) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmSignOut = false },
+        if (confirmSignOut) androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out?") },
             text = { Text("$waiting change${if (waiting == 1) " hasn't" else "s haven't"} been sent to the server yet. " +
                 "Signing out deletes ${if (waiting == 1) "it" else "them"} from this phone.") },
