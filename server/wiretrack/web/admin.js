@@ -1207,13 +1207,145 @@
           ? JSON.stringify(details[k]) : details[k]}`).join("\n") }) : null)));
   }
 
-  // Server: version, updates, storage, backups -----------------------------------------------------
+  // Server: version, updates, storage, backups, ticket statuses, job reports ------------------------
 
   async function pageServer(main) {
     const updateBox = h("section", { class: "block" });
     const storageBox = h("section", { class: "block" });
-    clear(main, pageHead("Server"), updateBox, storageBox);
-    await Promise.all([drawUpdate(updateBox, false), drawStorage(storageBox)]);
+    const statusesBox = h("section", { class: "block" });
+    const reportBox = h("section", { class: "block" });
+    const blocks = [pageHead("Server"), updateBox, storageBox];
+    const jobs = [drawUpdate(updateBox, false), drawStorage(storageBox)];
+    if (perms.has("settings.manage")) {
+      blocks.push(statusesBox, reportBox);
+      jobs.push(drawStatuses(statusesBox), drawReport(reportBox));
+    }
+    clear(main, blocks);
+    await Promise.all(jobs);
+  }
+
+  async function drawStatuses(box) {
+    const data = await api("GET", "/api/settings/tickets");
+    const rows = data.statuses.map((st) => ({ ...st }));
+    const err = formError();
+    const list = h("ul", { class: "list status-list" });
+
+    const move = (i, by) => {
+      const [row] = rows.splice(i, 1);
+      rows.splice(i + by, 0, row);
+      drawRows();
+      const again = list.children[i + by] && list.children[i + by].querySelector(by < 0 ? ".up" : ".down");
+      if (again && !again.disabled) again.focus();
+    };
+
+    function drawRows() {
+      clear(list, rows.map((row, i) => {
+        const label = h("input", { type: "text", maxlength: "40", value: row.label, required: true,
+          "aria-label": "Status name" });
+        label.addEventListener("input", () => { row.label = label.value; });
+        const closed = h("input", { type: "checkbox", checked: row.closed });
+        closed.addEventListener("change", () => { row.closed = closed.checked; });
+        const color = h("input", { type: "color", value: row.color.toLowerCase(), "aria-label": "Colour" });
+        color.addEventListener("input", () => { row.color = color.value.toUpperCase(); });
+        return h("li", { class: "status-row" },
+          color, label,
+          h("label", { class: "check status-closed" }, closed, h("span", { text: "Closed" })),
+          h("span", { class: "status-buttons" },
+            h("button", { class: "icon-btn up", type: "button", "aria-label": "Move up", text: "↑",
+              disabled: i === 0, onclick: () => move(i, -1) }),
+            h("button", { class: "icon-btn down", type: "button", "aria-label": "Move down", text: "↓",
+              disabled: i === rows.length - 1, onclick: () => move(i, 1) }),
+            h("button", { class: "icon-btn", type: "button", "aria-label": "Delete", text: "×",
+              onclick: () => { rows.splice(i, 1); drawRows(); } })));
+      }));
+      if (!rows.length) list.append(h("li", { class: "empty", text: "No statuses. Add at least two." }));
+    }
+
+    const replace = {};
+    const save = async () => {
+      if (rows.some((r) => !r.label.trim())) throw new ApiError(0, "invalid", "Every status needs a name.");
+      const body = { statuses: rows.map((r) => ({ ...(r.key ? { key: r.key } : {}), label: r.label.trim(),
+        closed: r.closed, color: r.color })), replace };
+      let res;
+      try {
+        res = await api("PUT", "/api/settings/tickets", body);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== "status_in_use" || !e.data) throw e;
+        const target = await askReplacement(e.message, e.data.status_key, rows.filter((r) => r.key));
+        if (!target) return;
+        replace[e.data.status_key] = target;
+        return save();
+      }
+      for (const k of Object.keys(replace)) delete replace[k];
+      rows.splice(0, rows.length, ...res.statuses.map((st) => ({ ...st })));
+      drawRows();
+      toast("Ticket statuses saved.");
+    };
+
+    const form = onSubmit(h("form", { class: "card" },
+      h("p", { class: "muted small", text: "The statuses tickets can have, in this order. Closed statuses count " +
+        "as finished. Keep at least one open and one closed." }),
+      list,
+      h("div", { class: "actions" },
+        h("button", { class: "btn small", type: "button", text: "+ Add status", onclick: () => {
+          rows.push({ label: "", closed: false, color: "#6B6A64" });
+          drawRows();
+          list.lastChild.querySelector("input[type=text]").focus();
+        } })),
+      err,
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit", text: "Save statuses" }))),
+    err, save);
+    drawRows();
+    clear(box, h("h2", { text: "Ticket statuses" }), form);
+  }
+
+  /** Asks which status the tickets of a removed one move to. Resolves to its key, or null if cancelled. */
+  function askReplacement(message, gone, remaining) {
+    return new Promise((resolve) => {
+      let answer = null;
+      if (!remaining.length) {
+        const d = openDialog("Tickets use this status", h("p", { text: message }),
+          h("p", { text: "Save the new statuses first, then remove this one." }),
+          h("div", { class: "actions end" },
+            h("button", { class: "btn primary", type: "button", text: "OK", onclick: () => d.close() })));
+        d.dlg.addEventListener("close", () => resolve(null));
+        return;
+      }
+      const target = selectEl(remaining.map((r) => [r.key, r.label]), remaining[0].key);
+      const d = openDialog("Tickets use this status", h("p", { text: message }),
+        field("Move them to", target),
+        h("div", { class: "actions end" },
+          h("button", { class: "btn text", type: "button", text: "Cancel", onclick: () => d.close() }),
+          h("button", { class: "btn primary", type: "button", text: "Move and save",
+            onclick: () => { answer = target.value; d.close(); } })));
+      d.dlg.addEventListener("close", () => resolve(answer));
+    });
+  }
+
+  async function drawReport(box) {
+    const r = await api("GET", "/api/settings/report");
+    const err = formError();
+    const input = (key, max, type = "text") => h("input", { type, maxlength: String(max), value: r[key] || "" });
+    const company = input("company", 200);
+    const address = h("textarea", { maxlength: "500", rows: "3" });
+    address.value = r.address || "";
+    const phone = input("phone", 50, "tel");
+    const email = input("email", 200, "email");
+    const footer = input("footer", 300);
+    const form = onSubmit(h("form", { class: "card" },
+      h("p", { class: "muted small", text: "Shown at the top of job reports (PDF) that you send to customers." }),
+      field("Company name", company),
+      field("Address", address),
+      h("div", { class: "grid2" }, field("Phone", phone), field("Email", email)),
+      field("Footer", footer, "A line at the bottom of each report, like terms or a thank-you."),
+      err,
+      h("button", { class: "btn primary", type: "submit", text: "Save report details" })), err, async () => {
+      Object.assign(r, await api("PUT", "/api/settings/report", { company: company.value.trim(),
+        address: address.value.trim(), phone: phone.value.trim(), email: email.value.trim(),
+        footer: footer.value.trim() }));
+      toast("Report details saved.");
+    });
+    clear(box, h("h2", { text: "Job report details" }), form);
   }
 
   async function drawUpdate(box, refresh) {

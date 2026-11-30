@@ -109,3 +109,13 @@ def test_web_sign_in_works_with_platform_web(client, admin):
     me = client.get("/api/me", headers=bearer(r.json())).json()
     with db.session() as s:
         assert s.get(Device, uuid.UUID(me["device_id"])).platform == "web"
+
+
+def test_server_page_edits_ticket_statuses_and_report_details(client):
+    """The Server page edits the settings the app and job reports use, through their API."""
+    js = client.get("/admin/assets/admin.js").text
+    assert '"/api/settings/tickets"' in js
+    assert '"/api/settings/report"' in js
+    # A removed status that tickets still use asks where they move, then saves again
+    assert '"status_in_use"' in js and "status_key" in js
+    assert 'type: "color"' in js
