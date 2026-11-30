@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from .. import audit, config
 from ..auth import CurrentCaller, client_ip, now, requires
@@ -86,6 +87,27 @@ def _make_thumb(src: Path, dest: Path) -> tuple[int | None, int | None]:
         return None, None
 
 
+def _upright(src: Path) -> bool:
+    """Turns a photo the way it was taken, if the camera only noted the turn instead of doing it. True if changed."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(src) as im:
+            if im.getexif().get(0x0112, 1) in (None, 1):
+                return False
+            fmt = im.format
+            fixed = ImageOps.exif_transpose(im)
+            fixed.load()
+        tmp = src.with_suffix(src.suffix + ".tmp")
+        if fmt == "JPEG":
+            fixed.convert("RGB").save(tmp, "JPEG", quality=92)
+        else:
+            fixed.save(tmp, fmt)
+        os.replace(tmp, src)
+        return True
+    except Exception:
+        return False
+
+
 def _image_size(src: Path) -> tuple[int | None, int | None]:
     try:
         from PIL import Image, ImageOps
@@ -149,6 +171,8 @@ def store(c, folder: Path, file: UploadFile, thumb: UploadFile | None, media_id:
         if (sniff(thead) or ("",))[0] != "photo":
             (root / thumb_rel).unlink(missing_ok=True)
     if kind == "photo":
+        if _upright(root / rel):
+            (root / thumb_rel).unlink(missing_ok=True)  # made again below, the right way up
         if (root / thumb_rel).exists():
             width, height = _image_size(root / rel)
         else:
@@ -208,6 +232,45 @@ def media_thumb(media_id: uuid.UUID, c: CurrentCaller, s: DB):
         raise not_found("A thumbnail")
     return FileResponse(media_root() / m.thumb_path, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=31536000"})
+
+
+class RotateBody(BaseModel):
+    degrees: int  # 90 (clockwise), -90 or 180
+
+
+@router.post("/media/{media_id}/rotate")
+def rotate_media(media_id: uuid.UUID, body: RotateBody, c: CurrentCaller, s: DB):
+    """Turns a photo for everyone (and its thumbnail): for photos that came out sideways."""
+    from PIL import Image
+    m = _media(s, c, media_id)
+    c.need("tickets.edit" if m.ticket_id else "inventory.edit")
+    if m.kind != "photo":
+        raise bad_request("Only photos can be turned.")
+    if body.degrees not in (90, -90, 180, 270):
+        raise bad_request("Turn by 90, -90 or 180 degrees.")
+    root = check_storage()
+    src = root / m.path
+    _upright(src)
+    # Pillow turns anticlockwise for positive angles
+    turn = {90: Image.Transpose.ROTATE_270, 270: Image.Transpose.ROTATE_270, -90: Image.Transpose.ROTATE_90,
+            180: Image.Transpose.ROTATE_180}[body.degrees]
+    with Image.open(src) as im:
+        fmt = im.format
+        turned = im.transpose(turn)
+        turned.load()
+    tmp = src.with_suffix(src.suffix + ".tmp")
+    if fmt == "JPEG":
+        turned.convert("RGB").save(tmp, "JPEG", quality=92)
+    else:
+        turned.save(tmp, fmt)
+    os.replace(tmp, src)
+    thumb_rel = Path(m.thumb_path) if m.thumb_path else Path(".thumbs") / f"{m.id}.jpg"
+    m.width, m.height = _make_thumb(src, root / thumb_rel)
+    m.thumb_path = str(thumb_rel)
+    m.size = src.stat().st_size
+    s.flush()
+    s.refresh(m)
+    return media_json(m)
 
 
 @router.delete("/media/{media_id}")

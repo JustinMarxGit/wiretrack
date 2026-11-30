@@ -290,6 +290,8 @@ class Note(Base):
     body: Mapped[str] = mapped_column(Text, nullable=False)
     # internal: only WireTrack users see it; external: meant for the customer (not used yet)
     visibility: Mapped[str] = mapped_column(String(10), default="internal", nullable=False)
+    # Written when a part was added to or installed on the ticket: the note says which part
+    item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("items.id", ondelete="SET NULL"), index=True)
     created_at: Mapped[datetime] = _now()
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rev: Mapped[int] = _rev()
@@ -610,4 +612,24 @@ class RecurringTicket(Base):
     last_ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
+    rev: Mapped[int] = _rev()
+
+
+class Todo(Base):
+    """One thing on someone's own plan: do this (at this site, for that ticket), on this day, maybe at this time."""
+    __tablename__ = "todos"
+    id: Mapped[uuid.UUID] = _uuid()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    day: Mapped[date | None] = mapped_column(Date, index=True)
+    start_time: Mapped[time | None] = mapped_column(Time)
+    duration_min: Mapped[int | None] = mapped_column(Integer)
+    # Order of operations within a day (lower first)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), index=True)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
     rev: Mapped[int] = _rev()

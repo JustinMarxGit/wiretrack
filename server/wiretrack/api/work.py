@@ -432,10 +432,22 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     return _render(s, [t])[0]
 
 
-def note_json(n: Note, names: dict) -> dict:
+def note_json(n: Note, names: dict, parts: dict | None = None) -> dict:
     return {"id": str(n.id), "ticket_id": str(n.ticket_id), "author": names.get(n.author_id, ""),
             "author_id": str(n.author_id) if n.author_id else None, "body": n.body, "visibility": n.visibility,
+            "part": (parts or {}).get(n.item_id) if n.item_id else None,
             "created_at": n.created_at, "edited_at": n.edited_at, "rev": n.rev}
+
+
+def note_parts(s: Session, notes) -> dict:
+    """The parts that notes were written with: name, amount, installed or not, and where."""
+    from ..models import Item
+    ids = {n.item_id for n in notes if n.item_id}
+    if not ids:
+        return {}
+    return {i.id: {"id": str(i.id), "name": i.name, "amount": f"{i.quantity:g} {i.unit}".strip(),
+                   "installed": i.status == "installed", "spot": i.install_location or None,
+                   "serial": i.serial} for i in s.scalars(select(Item).where(Item.id.in_(ids)))}
 
 
 def media_json(m: Media) -> dict:
@@ -460,7 +472,8 @@ def get_ticket(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB):
     out = _render(s, [t])[0]
     notes = s.scalars(select(Note).where(Note.ticket_id == t.id).order_by(Note.created_at)).all()
     names = _names(s, [n.author_id for n in notes])
-    out["notes_list"] = [note_json(n, names) for n in notes]
+    parts = note_parts(s, notes)
+    out["notes_list"] = [note_json(n, names, parts) for n in notes]
     out["media_list"] = [media_json(m) for m in
                          s.scalars(select(Media).where(Media.ticket_id == t.id).order_by(Media.created_at)).all()]
     events = select(TicketEvent).where(TicketEvent.ticket_id == t.id).order_by(TicketEvent.created_at)

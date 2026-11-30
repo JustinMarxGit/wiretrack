@@ -29,6 +29,7 @@ from ..models import (
     ItemDocument,
     ItemEvent,
     Media,
+    Note,
     Site,
     StockPlace,
     Ticket,
@@ -256,20 +257,20 @@ def _render(s: Session, items: list[Item]) -> list[dict]:
     # The first photo of each item, shown next to its name in lists
     photos: dict = {}
     if items:
-        for item_id, media_id in s.execute(
-                select(Media.item_id, Media.id).where(Media.item_id.in_([i.id for i in items]), Media.kind == "photo",
-                                                      Media.thumb_path.isnot(None))
+        for item_id, media_id, rev in s.execute(
+                select(Media.item_id, Media.id, Media.rev).where(Media.item_id.in_([i.id for i in items]),
+                                                                 Media.kind == "photo", Media.thumb_path.isnot(None))
                 .order_by(Media.item_id, Media.created_at)):
-            photos.setdefault(item_id, str(media_id))
+            photos.setdefault(item_id, (str(media_id), rev))
         # A piece split off a roll shows the photo of the entry it came from
         parents = {i.parent_id for i in items if i.id not in photos and i.parent_id}
         if parents:
             parent_photos: dict = {}
-            for item_id, media_id in s.execute(
-                    select(Media.item_id, Media.id).where(Media.item_id.in_(parents), Media.kind == "photo",
-                                                          Media.thumb_path.isnot(None))
+            for item_id, media_id, rev in s.execute(
+                    select(Media.item_id, Media.id, Media.rev).where(Media.item_id.in_(parents), Media.kind == "photo",
+                                                                     Media.thumb_path.isnot(None))
                     .order_by(Media.item_id, Media.created_at)):
-                parent_photos.setdefault(item_id, str(media_id))
+                parent_photos.setdefault(item_id, (str(media_id), rev))
             for i in items:
                 if i.id not in photos and i.parent_id in parent_photos:
                     photos[i.id] = parent_photos[i.parent_id]
@@ -286,7 +287,9 @@ def _render(s: Session, items: list[Item]) -> list[dict]:
             "install_location": i.install_location, "installed_at": i.installed_at, "low_stock": i.low_stock,
             "is_low": i.status == "in_stock" and i.low_stock is not None and i.quantity <= i.low_stock,
             "notes": i.notes, "fields": i.fields, "tags": i.tags,
-            "parent_id": str(i.parent_id) if i.parent_id else None, "photo": photos.get(i.id),
+            "parent_id": str(i.parent_id) if i.parent_id else None,
+            "photo": photos[i.id][0] if i.id in photos else None,
+            "photo_rev": photos[i.id][1] if i.id in photos else None,
             "created_at": i.created_at, "updated_at": i.updated_at, "rev": i.rev,
         })
     return out
@@ -526,6 +529,13 @@ def _split(s: Session, item: Item, quantity: float, c: Caller) -> Item:
     return part
 
 
+def _ticket_note(s: Session, c, t: Ticket, item: Item, text: str | None) -> None:
+    """A note given with a part also goes on the ticket, tied to the part, so the ticket's notes say which part."""
+    if text and text.strip():
+        s.add(Note(ticket_id=t.id, author_id=c.user.id, body=text.strip(), item_id=item.id))
+        activity.follow(s, t.id, c.user.id)
+
+
 @router.post("/items/{item_id}/action")
 def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
     item = s.get(Item, item_id, with_for_update=True)
@@ -544,6 +554,7 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
         _event(s, target, c, "allocated", ticket=t.number, quantity=target.quantity, unit=target.unit, note=body.note)
         activity.event(s, t, c.user, "part", item_id=str(target.id), name=target.name,
                        amount=f"{target.quantity:g} {target.unit}", how="allocated")
+        _ticket_note(s, c, t, target, body.note)
     elif body.action == "install":
         site = s.get(Site, body.site_id) if body.site_id else None
         if body.site_id and site is None:
@@ -565,6 +576,7 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
             activity.event(s, t, c.user, "part", item_id=str(target.id), name=target.name,
                            amount=f"{target.quantity:g} {target.unit}", how="installed",
                            spot=target.install_location or None)
+            _ticket_note(s, c, t, target, body.note)
     elif body.action == "move":
         place = s.get(StockPlace, body.stock_place_id) if body.stock_place_id else None
         if place is None:

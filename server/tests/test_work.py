@@ -229,3 +229,25 @@ def test_only_people_who_may_delete_can(client, boss):
     tech = make_user(client, boss, "sam")  # Technician: no tickets.delete
     r = client.delete(f"/api/tickets/{t['id']}", headers=tech, params={"confirm": t["number"]})
     assert r.status_code == 403
+
+
+def test_photos_are_turned_upright_and_can_be_rotated(client, boss):
+    t = _ticket(client, boss)
+    # A camera that only noted "turn 90°" (EXIF orientation 6) instead of turning the pixels
+    buf = io.BytesIO()
+    img = Image.new("RGB", (400, 200), (200, 120, 10))
+    exif = img.getexif()
+    exif[0x0112] = 6
+    img.save(buf, "JPEG", exif=exif)
+    r = client.post(f"/api/tickets/{t['id']}/media", headers=boss, files={"file": ("p.jpg", buf.getvalue(), "image/jpeg")})
+    assert r.status_code == 201, r.text
+    m = r.json()
+    assert (m["width"], m["height"]) == (200, 400)
+    stored = client.get(f"/api/media/{m['id']}/file", headers=boss).content
+    with Image.open(io.BytesIO(stored)) as im:
+        assert im.size == (200, 400) and im.getexif().get(0x0112, 1) == 1
+    turned = client.post(f"/api/media/{m['id']}/rotate", headers=boss, json={"degrees": 90}).json()
+    assert (turned["width"], turned["height"]) == (400, 200) and turned["rev"] > m["rev"]
+    assert client.post(f"/api/media/{m['id']}/rotate", headers=boss, json={"degrees": 45}).status_code == 400
+    viewer = make_user(client, boss, "val", role="Viewer")
+    assert client.post(f"/api/media/{m['id']}/rotate", headers=viewer, json={"degrees": 90}).status_code == 403

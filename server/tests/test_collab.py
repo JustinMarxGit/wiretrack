@@ -201,3 +201,20 @@ def test_job_report(client, boss):
     r = client.get(f"/api/tickets/{t['id']}/report.pdf", headers=boss)
     assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
     assert r.content.startswith(b"%PDF")
+
+
+def test_notes_with_parts_show_the_part(client, boss):
+    t = _ticket(client, boss)
+    item = client.post("/api/items", headers=boss, json={"name": "Surfix cable 2.5mm", "quantity": 100, "unit": "m"}).json()
+    r = client.post(f"/api/items/{item['id']}/action", headers=boss,
+                    json={"action": "install", "ticket_id": t["id"], "quantity": 25, "install_location": "DB2",
+                          "note": "Ran new circuit for the geyser"})
+    assert r.status_code == 200, r.text
+    notes = client.get(f"/api/tickets/{t['id']}", headers=boss).json()["notes_list"]
+    assert notes[0]["body"] == "Ran new circuit for the geyser"
+    part = notes[0]["part"]
+    assert (part["name"], part["amount"], part["installed"], part["spot"]) == ("Surfix cable 2.5mm", "25 m", True, "DB2")
+    # Without a note nothing is added
+    client.post(f"/api/items/{item['id']}/action", headers=boss,
+                json={"action": "allocate", "ticket_id": t["id"], "quantity": 5})
+    assert len(client.get(f"/api/tickets/{t['id']}", headers=boss).json()["notes_list"]) == 1
