@@ -132,7 +132,7 @@ def _send(s: Session, c: Caller, t: Ticket, user_id: uuid.UUID, message: str) ->
                         message.strip(), c.user)
     else:
         record_changes(s, c, t, before, message=message.strip())
-    activity.follow(s, t.id, c.user.id)
+    activity.follow(s, t.id, c.user.id, reason="sending")
     t.updated_at = now()
 
 

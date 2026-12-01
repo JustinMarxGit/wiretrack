@@ -5,6 +5,22 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.9.0",
+        "title": "Choose what you're told about",
+        "items": [
+            "More → Notifications (or the dial in the Inbox): for each kind (sent to you, assigned, @mentions, notes, "
+            "status changes, absorbed, due today, overdue, recurring) choose the phone and inbox, the inbox only, "
+            "or off.",
+            "Notes, status changes and absorbed tickets can be limited to tickets assigned to you.",
+            "Choose when you follow a ticket by yourself: ones you create, are sent, write a note on, are @mentioned "
+            "on, or send to someone.",
+            "Quiet hours on the days you pick, shown silently or not at all; and pause for an hour, three hours or "
+            "until the morning.",
+            "Each kind has its own Android notification category, so it can have its own sound.",
+            "Your choices are kept on the server, so they're the same on every phone.",
+        ],
+    },
+    {
         "version": "0.8.1",
         "title": "Newest notes first",
         "items": [

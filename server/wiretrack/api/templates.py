@@ -195,7 +195,8 @@ def make_ticket(s: Session, r: RecurringTicket, on: date) -> Ticket:
     s.add(t)
     s.flush()
     activity.event(s, t, maker, "recurring", name=r.name, every=r.every, unit=r.unit)
-    activity.follow(s, t.id, r.created_by, r.assignee_id)
+    activity.follow(s, t.id, r.created_by, reason="created")
+    activity.follow(s, t.id, r.assignee_id, reason="assigned")
     if r.assignee_id:
         activity.notify(s, [r.assignee_id], "recurring", t, f"New: {activity.label(t)} (due {on:%d %b})", r.name)
     r.last_ticket_id = t.id

@@ -1,0 +1,4 @@
+• Notifications: choose phone, inbox only or off for each kind
+• Notes and status changes only for tickets assigned to you, if you like
+• Choose when tickets are followed automatically
+• Quiet hours, pause for a while, and a separate Android sound per kind

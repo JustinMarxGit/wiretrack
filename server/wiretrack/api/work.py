@@ -425,7 +425,8 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     audit.record(s, "ticket_created", actor=c.user, ip=client_ip(request), target_type="ticket", target_id=t.id,
                  number=number)
     activity.event(s, t, c.user, "created")
-    activity.follow(s, t.id, c.user.id, t.assignee_id)
+    activity.follow(s, t.id, c.user.id, reason="created")
+    activity.follow(s, t.id, t.assignee_id, reason="assigned")
     if t.assignee_id:
         activity.notify(s, [t.assignee_id], "assigned", t, f"{activity.label(t)} was assigned to you",
                         actor=c.user)
@@ -568,7 +569,7 @@ def record_changes(s: Session, c: Caller, t: Ticket, before: dict, message: str 
         audit.record(s, "ticket_assigned", actor=c.user, target_type="ticket", target_id=t.id, number=t.number,
                      to=activity.name_of(to) or None)
         if to is not None:
-            activity.follow(s, t.id, to.id)
+            activity.follow(s, t.id, to.id, reason="assigned")
             if sent:
                 activity.notify(s, [to.id], "sent", t, f"{activity.name_of(c.user)} sent you {activity.label(t)}",
                                 message, c.user)
@@ -634,7 +635,8 @@ def add_note(ticket_id: uuid.UUID, body: NoteBody, c: requires("tickets.edit"), 
                     n.body, c.user)
     activity.notify_followers(s, t, c.user, "note", f"{who} added a note to {activity.label(t)}", n.body,
                               skip=[u.id for u in named])
-    activity.follow(s, t.id, c.user.id, *[u.id for u in named])
+    activity.follow(s, t.id, c.user.id, reason="noted")
+    activity.follow(s, t.id, *[u.id for u in named], reason="mentioned")
     s.flush()
     s.refresh(n)
     return note_json(n, {c.user.id: c.user.display_name or c.user.username})

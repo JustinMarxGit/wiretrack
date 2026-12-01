@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
@@ -614,6 +615,9 @@ fun InboxScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
         try { items = app.api.inbox(); error = null } catch (e: Exception) { error = e.friendly() }
     }
     Page("Inbox", onBack = onBack, actions = {
+        IconButton(onClick = { open(Sub.Notifications) }) {
+            Icon(androidx.compose.material.icons.Icons.Outlined.Tune, "Notification settings")
+        }
         TextButton(onClick = {
             scope.launch { runCatching { app.api.markRead(all = true) }; app.alerts.refresh(); reload++ }
         }) { Text("Mark all read") }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -92,6 +93,7 @@ sealed interface Sub {
     /** url: a PDF the server makes on request (a job report) instead of a stored document */
     data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
     data object Inbox : Sub
+    data object Notifications : Sub
     data object PlanSettings : Sub
     data class JobCard(val ticketId: String, val number: String) : Sub
     data object Statuses : Sub
@@ -217,6 +219,7 @@ fun HomeScreen(app: WireTrackApp) {
             is Sub.Run -> ChecklistRunScreen(app, top.id, onBack = back)
             is Sub.Pdf -> PdfScreen(app, top.id, top.title, onBack = back, url = top.url)
             Sub.Inbox -> InboxScreen(app, open = { stack.add(it) }, onBack = back)
+            Sub.Notifications -> NotificationsScreen(app, open = { stack.add(it) }, onBack = back)
             Sub.PlanSettings -> PlanSettingsScreen(app, onBack = back)
             is Sub.JobCard -> JobCardScreen(app, top.ticketId, top.number, open = { stack.add(it) }, onBack = back)
             Sub.Statuses -> StatusesScreen(app, onBack = back)
@@ -305,6 +308,7 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
                 if (it > 0) "$it change${if (it == 1) "" else "s"} waiting to send" else "Saved on this phone, sent when online"
             }, Icons.Outlined.CloudOff) { open(Sub.Offline) }
             MenuRow("Inbox", "Tickets sent to you, @mentions, reminders", Icons.Outlined.Notifications) { open(Sub.Inbox) }
+            MenuRow("Notifications", "What you're told about, quiet hours, pause", Icons.Outlined.Tune) { open(Sub.Notifications) }
             if (me.can("templates.edit")) MenuRow("Ticket templates", "Common jobs to start new tickets from",
                 Icons.Outlined.ContentCopy) { open(Sub.TicketTemplates) }
             if (me.can("tickets.create")) MenuRow("Recurring tickets", "Made automatically, e.g. yearly inspections",

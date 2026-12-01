@@ -219,7 +219,32 @@ data class TicketEvent(val id: String, val action: String, val actor: String = "
 data class InboxItem(val id: String, val kind: String, val title: String, val body: String = "", val actor: String = "",
                      @SerialName("ticket_id") val ticketId: String? = null,
                      @SerialName("ticket_number") val ticketNumber: String? = null,
-                     @SerialName("created_at") val createdAt: String = "", val read: Boolean = false, val rev: Long = 0)
+                     @SerialName("created_at") val createdAt: String = "", val read: Boolean = false,
+                     /** False: the person wants this kind in the inbox only, not on the phone */
+                     val push: Boolean = true, val rev: Long = 0)
+
+/** One kind of inbox line: phone and inbox, inbox only, or off; about followed tickets, maybe only ones assigned to me. */
+@Serializable
+data class KindChoice(val level: String = "phone", val scope: String = "following")
+
+/** Phone notifications come silently, or not at all, in these hours (days 1 = Monday … 7 = Sunday). */
+@Serializable
+data class QuietHours(val on: Boolean = false, val start: String = "19:00", val end: String = "07:00",
+                      val days: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7), val mode: String = "silent")
+
+@Serializable
+data class NotifySettings(val kinds: Map<String, KindChoice> = emptyMap(), val follow: Map<String, Boolean> = emptyMap(),
+                          val quiet: QuietHours = QuietHours(), @SerialName("paused_until") val pausedUntil: String? = null)
+
+@Serializable
+data class NotifyKindInfo(val key: String, val label: String, val about: String = "", val follower: Boolean = false)
+
+@Serializable
+data class FollowInfo(val key: String, val label: String)
+
+@Serializable
+data class NotifySettingsResponse(val settings: NotifySettings = NotifySettings(), val kinds: List<NotifyKindInfo> = emptyList(),
+                                  val follow: List<FollowInfo> = emptyList())
 
 @Serializable
 data class InboxCount(val unread: Int = 0, @SerialName("latest_rev") val latestRev: Long = 0)

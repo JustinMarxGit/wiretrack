@@ -329,6 +329,9 @@ class Api(private val session: Session, val offline: Offline? = null) {
     suspend fun inbox(unread: Boolean = false, afterRev: Long = 0) =
         get<List<InboxItem>>("/api/inbox?limit=200" + (if (unread) "&unread=true" else "") + (if (afterRev > 0) "&after_rev=$afterRev" else ""))
     suspend fun inboxCount() = get<InboxCount>("/api/inbox/count")
+    suspend fun notifySettings() = get<NotifySettingsResponse>("/api/inbox/settings")
+    suspend fun saveNotifySettings(settings: NotifySettings) = send<NotifySettingsResponse>("PUT", "/api/inbox/settings",
+        json.encodeToJsonElement(NotifySettings.serializer(), settings) as JsonObject)
     suspend fun markRead(all: Boolean = false, ticketId: String? = null, ids: List<String> = emptyList()) =
         call("POST", "/api/inbox/read", buildJsonObject {
             if (all) put("all", true)

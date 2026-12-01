@@ -292,3 +292,46 @@ def test_job_card_edits(client, boss):
     assert "rude" not in text and "Replced" not in text and "surge arrester" in text
     back = client.delete(f"/api/tickets/{t['id']}/jobcard", headers=boss).json()
     assert back["edited"] is False and back["card"]["title"] == "DB board tripping"
+
+
+def test_people_choose_what_they_are_told(client, boss):
+    sam = make_user(client, boss, "sam")
+    sam_id = _me(client, sam)
+    r = client.get("/api/inbox/settings", headers=sam).json()
+    assert r["settings"]["kinds"]["note"] == {"level": "phone", "scope": "following"}
+    assert r["settings"]["follow"]["noted"] is True and r["settings"]["quiet"]["on"] is False
+    assert {k["key"] for k in r["kinds"]} >= {"sent", "mention", "note", "status", "due_today"}
+
+    bad = client.put("/api/inbox/settings", headers=sam, json={"quiet": {"on": True, "start": "25:00"}})
+    assert bad.status_code == 422
+    r = client.put("/api/inbox/settings", headers=sam, json={
+        "kinds": {"note": {"level": "off"}, "status": {"level": "inbox"}, "made_up": {"level": "off"}},
+        "follow": {"noted": False},
+        "quiet": {"on": True, "start": "20:00", "end": "06:30", "days": [6, 7, 6], "mode": "hide"},
+    })
+    assert r.status_code == 200, r.text
+    got = r.json()["settings"]
+    assert got["kinds"]["note"]["level"] == "off" and "made_up" not in got["kinds"]
+    assert got["quiet"]["days"] == [6, 7] and got["kinds"]["sent"]["level"] == "phone"
+
+    t = _ticket(client, boss)
+    client.post(f"/api/tickets/{t['id']}/send", headers=boss, json={"user_id": sam_id})
+    assert [n["kind"] for n in _inbox(client, sam)] == ["sent"] and _inbox(client, sam)[0]["push"] is True
+    client.post(f"/api/tickets/{t['id']}/notes", headers=boss, json={"body": "Breaker swapped"})
+    client.patch(f"/api/tickets/{t['id']}", headers=boss, json={"status": "in_progress"})
+    lines = _inbox(client, sam)
+    # Notes are off; status changes are in the inbox but not sent to the phone
+    assert [n["kind"] for n in lines] == ["status", "sent"] and lines[0]["push"] is False
+
+    # Writing a note no longer makes sam follow a ticket
+    other = _ticket(client, boss)
+    client.post(f"/api/tickets/{other['id']}/notes", headers=sam, json={"body": "Had a look"})
+    assert client.get(f"/api/tickets/{other['id']}", headers=sam).json()["following"] is False
+
+    # Status changes only for tickets assigned to sam
+    client.put("/api/inbox/settings", headers=sam, json={"kinds": {"status": {"level": "phone", "scope": "mine"}}})
+    client.post(f"/api/tickets/{other['id']}/follow", headers=sam)
+    client.patch(f"/api/tickets/{other['id']}", headers=boss, json={"status": "waiting"})
+    client.patch(f"/api/tickets/{t['id']}", headers=boss, json={"status": "waiting"})
+    statuses = [n for n in _inbox(client, sam) if n["kind"] == "status"]
+    assert [n["ticket_id"] for n in statuses] == [t["id"], t["id"]] and statuses[0]["push"] is True

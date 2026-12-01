@@ -82,6 +82,8 @@ class User(Base):
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The person's own look (colours, fonts, layout), saved filters and app choices; follows them to every phone
     prefs: Mapped[dict] = mapped_column(nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    # What they want to be told about (see notifyprefs.py); missing keys mean the defaults
+    notify_prefs: Mapped[dict] = mapped_column(nullable=False, default=dict, server_default=text("'{}'::jsonb"))
 
     role: Mapped[Role] = relationship(lazy="selectin")
 
@@ -578,6 +580,8 @@ class Notification(Base):
     dedupe_key: Mapped[str | None] = mapped_column(String(200), unique=True)
     created_at: Mapped[datetime] = _now()
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # False: the person wants this kind in the inbox only, not as a phone notification
+    push: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     rev: Mapped[int] = _rev()
 
 

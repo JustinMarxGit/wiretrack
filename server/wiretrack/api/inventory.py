@@ -544,7 +544,7 @@ def _ticket_note(s: Session, c, t: Ticket, item: Item, text: str | None) -> None
     """A note given with a part also goes on the ticket, tied to the part, so the ticket's notes say which part."""
     if text and text.strip():
         s.add(Note(ticket_id=t.id, author_id=c.user.id, body=text.strip(), item_id=item.id))
-        activity.follow(s, t.id, c.user.id)
+        activity.follow(s, t.id, c.user.id, reason="noted")
 
 
 @router.post("/items/{item_id}/action")
