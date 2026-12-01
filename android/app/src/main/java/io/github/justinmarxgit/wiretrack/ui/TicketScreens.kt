@@ -49,6 +49,29 @@ import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.AddBox
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.KeyboardDoubleArrowUp
+import androidx.compose.material.icons.outlined.MoreTime
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.Stable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -371,6 +394,12 @@ private fun TicketCard(t: Ticket, look: io.github.justinmarxgit.wiretrack.data.L
                     Text(t.number, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
+                    Spacer(Modifier.weight(1f))
+                    // Priority is shown here, in the list, rather than inside the ticket
+                    if (t.priority == "high" || t.priority == "urgent")
+                        Icon(Icons.Outlined.KeyboardDoubleArrowUp, null, Modifier.size(16.dp), tint = priorityColor(t.priority))
+                    Text(t.priority.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelMedium,
+                        color = priorityColor(t.priority), fontWeight = if (t.priority == "urgent") FontWeight.Bold else null)
                 }
                 Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val bits = listOfNotNull(t.site?.name?.takeIf { look.ticketCardSite },
@@ -539,7 +568,7 @@ internal fun cameraUri(context: Context, ext: String): Uri {
     return FileProvider.getUriForFile(context, context.packageName + ".files", file)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boolean, myId: String?, open: (Sub) -> Unit,
                  onBack: () -> Unit) {
@@ -560,6 +589,10 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var summary by remember { mutableStateOf(false) }
     var mergingInto by remember { mutableStateOf(false) }
     var planning by remember { mutableStateOf(false) }
+    var statusMenu by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(false) }
+    var attach by remember { mutableStateOf(false) }
+    var tab by rememberSaveable(id) { mutableStateOf(0) }
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
 
@@ -606,8 +639,30 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     }
     if (planning && t != null) TodoDialog(app, null, t, onDismiss = { planning = false }) { planning = false; reload++ }
 
+    if (info && t != null) TicketInfoDialog(t, onDismiss = { info = false })
+
     Page(t?.number ?: "Ticket", onBack = onBack, actions = {
         if (t != null) {
+            // The status lives up here: tap it to change
+            Box {
+                Surface(onClick = { if (canEdit) statusMenu = true }, enabled = canEdit, color = Color.Transparent,
+                    shape = MaterialTheme.shapes.small) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
+                        if (canEdit) Icon(Icons.Outlined.ArrowDropDown, "Change status")
+                    }
+                }
+                DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
+                    (MetaCache.meta?.statuses ?: emptyList<StatusDef>()).forEach { st ->
+                        DropdownMenuItem(text = { StatusPill(st.label, closed = st.closed, color = statusColor(st.key)) },
+                            trailingIcon = if (t.status == st.key) { { Icon(Icons.Outlined.Check, "Current") } } else null,
+                            onClick = {
+                                statusMenu = false
+                                if (st.key != t.status) change(buildJsonObject { put("status", st.key) })
+                            })
+                    }
+                }
+            }
             IconButton(onClick = {
                 scope.launch { try { app.api.follow(id, !t.following); reload++ } catch (e: Exception) { error = e.friendly() } }
             }) {
@@ -629,6 +684,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                     DropdownMenuItem(text = { Text("Summary") }, onClick = { menu = false; summary = true })
                     DropdownMenuItem(text = { Text("Add to my plan") }, onClick = { menu = false; planning = true })
                     DropdownMenuItem(text = { Text("Job report (PDF)") }, onClick = { menu = false; open(Sub.JobCard(t.id, t.number)) })
+                    DropdownMenuItem(text = { Text("Ticket info") }, onClick = { menu = false; info = true })
                     if (canDelete) DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                         onClick = { menu = false; deleting = true })
                 }
@@ -637,61 +693,75 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     }) {
         ErrorBox(error)
         if (t == null) return@Page Loading()
-        Text(t.title, style = MaterialTheme.typography.headlineSmall)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
-            Text(t.priority.replaceFirstChar { it.uppercase() } + " priority", color = priorityColor(t.priority),
-                style = MaterialTheme.typography.labelLarge)
+        val time = rememberTicketTime(app, t)
+        val parts = rememberTicketParts(app, t)
+        TicketTimeDialogs(time)
+        TicketPartsDialogs(app, t, parts, canEdit, open)
+
+        // What the job is: title, description and where, apart from everything that happened
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t.title, style = MaterialTheme.typography.headlineSmall)
+                if (t.description.isNotBlank()) Text(t.description)
+                TicketBadges(t)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    t.site?.let { s -> InfoChip(Icons.Outlined.LocationOn, s.name) { open(Sub.Site(s.id)) } }
+                    InfoChip(Icons.Outlined.PersonOutline, t.assignee?.name ?: "Not assigned",
+                        if (canEdit) { { sending = true } } else null)
+                    if (time.allowed && time.entries.orEmpty().isNotEmpty())
+                        InfoChip(Icons.Outlined.Timer, duration(time.minutes)) { time.showing = true }
+                    if (parts.list.orEmpty().isNotEmpty())
+                        InfoChip(Icons.Outlined.Inventory2, "${parts.list!!.size} part${if (parts.list!!.size == 1) "" else "s"}") {
+                            parts.showing = true
+                        }
+                }
+            }
         }
-        TicketBadges(t)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            androidx.compose.material3.AssistChip({ summary = true }, { Text("Summary") },
-                leadingIcon = { Icon(Icons.Outlined.Notes, null, Modifier.size(18.dp)) })
-            androidx.compose.material3.AssistChip({ planning = true }, { Text("Add to my plan") })
-        }
-        if (t.description.isNotBlank()) Text(t.description)
+        TicketTimeSuggestions(time)
+        ErrorBox(time.error)
         TicketRelations(app, t, canEdit, open) { reload++ }
-        t.site?.let { s ->
-            ListItem(headlineContent = { Text(s.name) }, leadingContent = { Icon(Icons.Outlined.LocationOn, null) },
-                modifier = Modifier.clickable { open(Sub.Site(s.id)) })
-        }
-        ListItem(headlineContent = { Text(t.assignee?.name ?: "Not assigned") },
-            supportingContent = { Text("Opened by ${t.createdBy} · ${shortTime(t.createdAt)}" +
-                if (t.followers.isNotEmpty()) "\nFollowing: ${t.followers.joinToString(", ")}" else "") },
-            leadingContent = { Icon(Icons.Outlined.PersonOutline, null) },
-            trailingContent = if (canEdit) { { TextButton(onClick = { sending = true }) { Text("Send") } } } else null,
-            modifier = if (canEdit) Modifier.clickable { sending = true } else Modifier)
 
         if (canEdit) {
-            // The things done most on site, big and within thumb reach
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickAction("Photo", Icons.Outlined.PhotoCamera, Modifier.weight(1f)) {
-                    cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) }
+            // The things done most on site, as icons; hold one to see what it does
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (time.allowed) {
+                    ActionIcon(if (time.runningHere) "Stop timer" else "Start timer",
+                        if (time.runningHere) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                        tint = if (time.runningHere) MaterialTheme.colorScheme.error else null) { time.toggleTimer() }
+                    ActionIcon("Add time", Icons.Outlined.MoreTime) { time.adding = true }
                 }
-                QuickAction("Video", Icons.Outlined.Videocam, Modifier.weight(1f)) {
-                    cameraUri(context, "mp4").also { pendingCamera = it; takeVideo.launch(it) }
-                }
-                QuickAction("Gallery", Icons.Outlined.Image, Modifier.weight(1f)) {
-                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                }
-                QuickAction("Note", Icons.Outlined.Notes, Modifier.weight(1f)) { addingNote = true }
-            }
-            Text("Status", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (MetaCache.meta?.statuses ?: emptyList<StatusDef>()).forEach { st ->
-                    FilterChip(selected = t.status == st.key, onClick = { change(buildJsonObject { put("status", st.key) }) },
-                        label = { Text(st.label) })
+                if (parts.list != null) ActionIcon("Add part", Icons.Outlined.AddBox) { parts.picking = true }
+                ActionIcon("Add note", Icons.Outlined.EditNote) { addingNote = true }
+                Box {
+                    ActionIcon("Attach photo or video", Icons.Outlined.AttachFile) { attach = true }
+                    DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
+                        DropdownMenuItem(text = { Text("Take a photo") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
+                            onClick = { attach = false; cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } })
+                        DropdownMenuItem(text = { Text("Record a video") }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) },
+                            onClick = { attach = false; cameraUri(context, "mp4").also { pendingCamera = it; takeVideo.launch(it) } })
+                        DropdownMenuItem(text = { Text("From the gallery") }, leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                            onClick = {
+                                attach = false
+                                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            })
+                    }
                 }
             }
         }
+        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
         val mine = uploads.filter { it.ticketId == id }
+        SecondaryTabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("Notes") })
+            Tab(tab == 1, { tab = 1 }, text = {
+                Text("Photos & videos" + if (t.mediaList.isNotEmpty()) " (${t.mediaList.size})" else "")
+            })
+        }
         if (mine.isNotEmpty()) {
-            Text("Uploading", style = MaterialTheme.typography.titleSmall)
             mine.forEach { u ->
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(if (u.video) "Video" else "Photo")
+                        Text(if (u.video) "Uploading a video" else "Uploading a photo", style = MaterialTheme.typography.labelLarge)
                         if (u.error != null) {
                             Text(u.error, color = MaterialTheme.colorScheme.error)
                             Row {
@@ -705,46 +775,115 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                 }
             }
         }
-
-        TicketTime(app, t)
-
-        TicketParts(app, t, canEdit, open)
-
-        if (t.mediaList.isNotEmpty()) {
-            Text("Photos and videos (${t.mediaList.size})", style = MaterialTheme.typography.titleSmall)
-            MediaGrid(app, t.mediaList) { m -> open(Sub.Media(m.id, m.kind, t.number, MediaRevs.of(m.id, m.rev), ticketId = t.id)) }
+        if (tab == 0) {
+            ActivityList(app, t, myId, canEditAll = canDelete, open = open) { reload++ }
+        } else if (t.mediaList.isEmpty()) {
+            Muted(if (canEdit) "No photos or videos yet. Add them with the paperclip." else "No photos or videos yet.")
+        } else {
+            MediaGrid(app, t.mediaList) { m ->
+                open(Sub.Media(m.id, m.kind, t.number, MediaRevs.of(m.id, m.rev), ticketId = t.id, group = t.mediaList))
+            }
         }
-
-        ActivityList(app, t, myId, canEditAll = canDelete, open = open) { reload++ }
-        if (canEdit) TextButton(onClick = { addingNote = true }) { Text("+ Add a note") }
         Spacer(Modifier.height(24.dp))
     }
 }
 
-/** Parts on this ticket, and Add part from the inventory. */
+/** A small rounded label with an icon on the ticket's header; tappable when there's more behind it. */
 @Composable
-private fun TicketParts(app: WireTrackApp, t: Ticket, canEdit: Boolean, open: (Sub) -> Unit) {
-    var parts by rememberCached<List<io.github.justinmarxgit.wiretrack.data.Item>>("parts:${t.id}")
-    var picking by remember { mutableStateOf(false) }
+private fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, onClick: (() -> Unit)? = null) {
+    Surface(onClick = onClick ?: {}, enabled = onClick != null, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = MaterialTheme.shapes.small) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** An icon button that says what it does when held. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionIcon(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color? = null,
+                       onClick: () -> Unit) {
+    TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState()) {
+        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
+            Icon(icon, label, tint = tint ?: LocalContentColor.current)
+        }
+    }
+}
+
+/** Who opened the ticket and who follows it: there when wanted, not taking up the page. */
+@Composable
+private fun TicketInfoDialog(t: Ticket, onDismiss: () -> Unit) {
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(t.number) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoLine("Opened by", t.createdBy)
+                InfoLine("Opened", shortTime(t.createdAt))
+                InfoLine("Priority", t.priority.replaceFirstChar { it.uppercase() })
+                InfoLine("Following", t.followers.joinToString(", ").ifBlank { "Nobody" })
+                t.closedAt?.let { InfoLine("Closed", shortTime(it)) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } })
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Column {
+        Muted(label)
+        Text(value)
+    }
+}
+
+/** Parts on this ticket: the list behind the header chip, and Add part from the inventory. */
+@Stable
+class TicketPartsState(val ticketId: String) {
+    var list by mutableStateOf(ScreenCache.get<List<io.github.justinmarxgit.wiretrack.data.Item>>("parts:$ticketId"))
+    var reload by mutableStateOf(0)
+    var picking by mutableStateOf(false)
+    var showing by mutableStateOf(false)
+}
+
+@Composable
+private fun rememberTicketParts(app: WireTrackApp, t: Ticket): TicketPartsState {
+    val state = remember(t.id) { TicketPartsState(t.id) }
+    LaunchedEffect(t.id, state.reload) {
+        // No inventory permission: no list, so no parts on the ticket page
+        state.list = runCatching { app.api.ticketParts(t.id) }.getOrNull()?.also { ScreenCache.put("parts:${t.id}", it) }
+    }
+    return state
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TicketPartsDialogs(app: WireTrackApp, t: Ticket, state: TicketPartsState, canEdit: Boolean, open: (Sub) -> Unit) {
     var chosen by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.Item?>(null) }
-    var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(t.id, reload) { parts = runCatching { app.api.ticketParts(t.id) }.getOrNull() }
-    val list = parts ?: return  // no inventory permission: no parts section
-    if (picking) PartPicker(app, onDismiss = { picking = false }) { picking = false; chosen = it }
+    if (state.picking) PartPicker(app, onDismiss = { state.picking = false }) { state.picking = false; chosen = it }
     chosen?.let { item ->
-        ItemActionDialog(app, item, "allocate", presetTicket = t, onDismiss = { chosen = null }) { chosen = null; reload++ }
+        ItemActionDialog(app, item, "allocate", presetTicket = t, onDismiss = { chosen = null }) { chosen = null; state.reload++ }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Parts (${list.size})", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        if (canEdit) TextButton(onClick = { picking = true }) { Text("+ Add part") }
-    }
-    list.forEach { p ->
-        ListItem(
-            headlineContent = { Text(p.name) },
-            supportingContent = { Text(listOfNotNull(p.amount, if (p.status == "installed") "installed" else "not installed yet",
-                p.installLocation.ifBlank { null }, p.serial?.let { "SN $it" }).joinToString(" · ")) },
-            modifier = Modifier.clickable { open(Sub.Item(p.id)) },
-        )
+    if (state.showing) ModalBottomSheet(onDismissRequest = { state.showing = false }) {
+        Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 24.dp)) {
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Parts (${state.list.orEmpty().size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (canEdit) IconButton(onClick = { state.showing = false; state.picking = true }) {
+                    Icon(Icons.Outlined.AddBox, "Add part")
+                }
+            }
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                state.list.orEmpty().forEach { p ->
+                    ListItem(
+                        headlineContent = { Text(p.name) },
+                        supportingContent = { Text(listOfNotNull(p.amount, if (p.status == "installed") "installed" else "not installed yet",
+                            p.installLocation.ifBlank { null }, p.serial?.let { "SN $it" }).joinToString(" · ")) },
+                        modifier = Modifier.clickable { state.showing = false; open(Sub.Item(p.id)) },
+                    )
+                }
+            }
+        }
     }
 }
 

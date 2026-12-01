@@ -1,0 +1,5 @@
+• Tickets: a tidier page with the status in a menu at the top, icon buttons, and Notes / Photos tabs
+• Swipe left and right between photos and videos
+• Adding time inside a ticket goes on that ticket; priority shows in the ticket list
+• Inventory: filter by several categories at once, new categories show up straight away
+• PDF snips: scroll freely while snipping (flick, two fingers, or the handle on the right)

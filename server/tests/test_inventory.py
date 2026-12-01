@@ -160,6 +160,29 @@ def test_deleting_a_category_keeps_its_items(client, boss):
     assert client.get(f"/api/items/{item['id']}", headers=boss).json()["category"]["name"] == "Electrical"
 
 
+def test_filter_by_several_categories(client, boss):
+    elec = client.post("/api/categories", headers=boss, json={"name": "Electrical"}).json()
+    cable = client.post("/api/categories", headers=boss, json={"name": "Cable", "parent_id": elec["id"]}).json()
+    solar = client.post("/api/categories", headers=boss, json={"name": "Solar"}).json()
+    tools = client.post("/api/categories", headers=boss, json={"name": "Tools"}).json()
+    _item(client, boss, name="Breaker", category_id=elec["id"])
+    _item(client, boss, name="6mm cable", category_id=cable["id"])
+    _item(client, boss, name="Panel", category_id=solar["id"])
+    _item(client, boss, name="Drill", category_id=tools["id"])
+    _item(client, boss, name="Loose bits")
+
+    def names(cats):
+        r = client.get("/api/items", headers=boss, params={"category_id": cats, "sort": "name"})
+        assert r.status_code == 200, r.text
+        return [i["name"] for i in r.json()]
+
+    assert names(elec["id"]) == ["6mm cable", "Breaker"]  # a parent includes its subcategories
+    assert names(f"{cable['id']},{solar['id']}") == ["6mm cable", "Panel"]
+    assert names("none") == ["Loose bits"]
+    assert names(f"{tools['id']},none") == ["Drill", "Loose bits"]
+    assert client.get("/api/items", headers=boss, params={"category_id": "nope"}).status_code == 422
+
+
 def test_documents_and_sharing_by_model(client, boss):
     a = _item(client, boss, name="Inverter A", quantity=1, unit="pcs", manufacturer="Sunsynk", model="SUN-8K")
     b = _item(client, boss, name="Inverter B", quantity=1, unit="pcs", manufacturer="sunsynk", model="sun-8k")

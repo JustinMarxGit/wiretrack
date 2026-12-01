@@ -120,6 +120,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -595,7 +596,7 @@ private fun Handle(x: Float, y: Float, page: IntSize, color: Color, onMove: (Flo
 // Snipping ------------------------------------------------------------------------------------------
 
 /** What a drag in the snip view does, decided by where the finger lands. */
-private enum class Grab { Scroll, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
+private enum class Grab { Scroll, Rail, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
 
 /** The most pixels a snip can have; a taller one is made narrower (sharp enough to read, small enough to send). */
 private const val SNIP_MAX_PIXELS = 12_000_000f
@@ -603,8 +604,9 @@ private const val SNIP_MAX_PIXELS = 12_000_000f
 /**
  * Cut a part out of the PDF and attach it as a photo to a ticket or an item, e.g. the wiring diagram from a manual
  * onto the job. The box starts on the page being read; drag inside it to move it, near an edge or corner to resize
- * it (no need to hit the corner exactly), and anywhere else to scroll. It can go over as many pages as you like,
- * up to the whole PDF.
+ * it (no need to hit the corner exactly), and anywhere else to scroll. Two fingers scroll anywhere, even inside the
+ * box, and the handle on the right edge jumps through the PDF. It can go over as many pages as you like, up to the
+ * whole PDF.
  */
 @Composable
 private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: String, onDone: () -> Unit) {
@@ -629,6 +631,7 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
     var box by remember { mutableStateOf<Rect?>(null) }
     var grab by remember { mutableStateOf(Grab.Scroll) }
     var autoScroll by remember { mutableStateOf(0f) }
+    var fling by remember { mutableStateOf(0f) }  // px per second, slowing down after a one-finger scroll
     fun clampScroll(v: Float) = v.coerceIn(0f, (total - viewH).coerceAtLeast(0f))
     fun pageRect(i: Int) = Rect(pad, tops[i], pad + pageW, tops[i] + doc.ratios[i] * pageW)
     fun pageAtView(): Int {
@@ -667,17 +670,27 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
     }
 
     // Holding the box's edge near the top or bottom of the screen keeps scrolling, for tall snips
-    val step by rememberUpdatedState {
+    // (Read through rememberUpdatedState: the loop below starts before the view has its size, and the limits change)
+    val step by rememberUpdatedState { dt: Float ->
         if (autoScroll != 0f && grab != Grab.Scroll) {
             val before = scroll
             scroll = clampScroll(scroll + autoScroll)
             change(grab, 0f, scroll - before)
         }
+        if (fling != 0f) {
+            val before = scroll
+            scroll = clampScroll(scroll + fling * dt)
+            fling *= exp(-4f * dt)
+            if (abs(fling) < 30f || (scroll == before && dt > 0f)) fling = 0f
+        }
     }
     LaunchedEffect(Unit) {
+        var last = 0L
         while (true) {
-            withFrameNanos { }
-            step()
+            val now = withFrameNanos { it }
+            val dt = if (last == 0L) 0f else (now - last) / 1e9f
+            last = now
+            step(dt)
         }
     }
 
@@ -756,8 +769,8 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
                     covered.size == 1 -> "Snip from page ${covered[0] + 1}"
                     else -> "Snip from pages ${covered.first() + 1}–${covered.last() + 1}"
                 }, style = MaterialTheme.typography.titleMedium)
-                Muted("Drag inside the box to move it, near its edges or corners to resize it, anywhere else to scroll. " +
-                    "Hold an edge at the top or bottom of the screen to keep going.")
+                Muted("Drag near the box's edges or corners to resize it, inside a small box to move it, anywhere else to " +
+                    "scroll. Two fingers always scroll; the handle on the right jumps through the PDF.")
                 saved?.let { NoteBox(it) }
                 ErrorBox(error)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -782,15 +795,20 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
         val edgeZone = with(density) { 56.dp.toPx() }
         val stroke = with(density) { 3.dp.toPx() }
         val knob = with(density) { 7.dp.toPx() }
+        val rail = with(density) { 22.dp.toPx() }
+        val thumbH = with(density) { 56.dp.toPx() }
+        fun thumbTop() = if (total <= viewH) 0f else scroll / (total - viewH) * (viewH - thumbH)
         Canvas(Modifier.fillMaxSize().clipToBounds()
             .onSizeChanged { viewW = it.width.toFloat(); viewH = it.height.toFloat() }
             .pointerInput(pageW, total) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    fling = 0f
                     val b = box
                     val p = down.position + Offset(0f, scroll)
                     // Generous grab zones: inside and outside each edge, and bigger at the corners
-                    grab = if (b == null) Grab.Scroll else {
+                    grab = if (total > viewH && down.position.x > size.width - rail) Grab.Rail
+                    else if (b == null) Grab.Scroll else {
                         val inX = minOf(reach, b.width / 3); val inY = minOf(reach, b.height / 3)
                         val nearL = p.x in (b.left - reach)..(b.left + inX)
                         val nearR = p.x in (b.right - inX)..(b.right + reach)
@@ -807,17 +825,35 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
                             nearR && spanY -> Grab.Right
                             nearT && spanX -> Grab.Top
                             nearB && spanX -> Grab.Bottom
-                            b.contains(p) -> Grab.Move
+                            // A box taller than most of the screen (a page, the whole PDF) can't usefully be dragged
+                            // around: inside it scrolls instead
+                            b.contains(p) && b.height < size.height * 0.8f -> Grab.Move
                             else -> Grab.Scroll
                         }
                     }
-                    if (grab != Grab.Scroll) saved = null
+                    if (grab != Grab.Scroll && grab != Grab.Rail) saved = null
+                    val speed = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    speed.addPosition(down.uptimeMillis, down.position)
+                    var twoFingers = false
                     do {
                         val event = awaitPointerEvent()
                         val c = event.changes.firstOrNull { it.id == down.id } ?: break
                         val d = c.position - c.previousPosition
-                        if (grab == Grab.Scroll) scroll = clampScroll(scroll - d.y)
-                        else {
+                        if (event.changes.count { it.pressed } >= 2) {
+                            // A second finger always scrolls, whatever the first one was doing
+                            if (!twoFingers) { twoFingers = true; autoScroll = 0f; grab = Grab.Scroll }
+                            scroll = clampScroll(scroll - event.calculatePan().y)
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+                        if (twoFingers) { c.consume(); continue }
+                        if (grab == Grab.Rail) {
+                            val f = ((c.position.y - thumbH / 2) / (size.height - thumbH)).coerceIn(0f, 1f)
+                            scroll = clampScroll(f * (total - viewH))
+                        } else if (grab == Grab.Scroll) {
+                            scroll = clampScroll(scroll - d.y)
+                            speed.addPosition(c.uptimeMillis, c.position)
+                        } else {
                             change(grab, d.x, d.y)
                             autoScroll = when {
                                 c.position.y < edgeZone -> -(edgeZone - c.position.y) / 6
@@ -827,6 +863,7 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
                         }
                         c.consume()
                     } while (c.pressed)
+                    if (grab == Grab.Scroll && !twoFingers) fling = -speed.calculateVelocity().y.coerceIn(-12000f, 12000f)
                     autoScroll = 0f
                     grab = Grab.Scroll
                 }
@@ -839,16 +876,25 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
                         dstSize = IntSize(pr.width.roundToInt(), pr.height.roundToInt()))
                 }
             }
-            val b = box?.translate(0f, -scroll) ?: return@Canvas
-            // Darken everything but the box
-            drawRect(shade, size = Size(size.width, b.top.coerceAtLeast(0f)))
-            drawRect(shade, topLeft = Offset(0f, b.bottom), size = Size(size.width, (size.height - b.bottom).coerceAtLeast(0f)))
-            drawRect(shade, topLeft = Offset(0f, b.top), size = Size(b.left, b.height))
-            drawRect(shade, topLeft = Offset(b.right, b.top), size = Size(size.width - b.right, b.height))
-            drawRect(edge, topLeft = b.topLeft, size = b.size, style = Stroke(width = stroke))
-            // Knobs at the corners and the middle of each edge, to show they can be pulled
-            listOf(b.topLeft, b.topRight, b.bottomLeft, b.bottomRight, b.topCenter, b.bottomCenter, b.centerLeft, b.centerRight)
-                .forEach { drawCircle(edge, knob, it); drawCircle(Color.White, knob / 2, it) }
+            box?.translate(0f, -scroll)?.let { b ->
+                // Darken everything but the box
+                drawRect(shade, size = Size(size.width, b.top.coerceAtLeast(0f)))
+                drawRect(shade, topLeft = Offset(0f, b.bottom), size = Size(size.width, (size.height - b.bottom).coerceAtLeast(0f)))
+                drawRect(shade, topLeft = Offset(0f, b.top), size = Size(b.left, b.height))
+                drawRect(shade, topLeft = Offset(b.right, b.top), size = Size(size.width - b.right, b.height))
+                drawRect(edge, topLeft = b.topLeft, size = b.size, style = Stroke(width = stroke))
+                // Knobs at the corners and the middle of each edge, to show they can be pulled
+                listOf(b.topLeft, b.topRight, b.bottomLeft, b.bottomRight, b.topCenter, b.bottomCenter, b.centerLeft, b.centerRight)
+                    .forEach { drawCircle(edge, knob, it); drawCircle(Color.White, knob / 2, it) }
+            }
+            // The scroll handle on the right edge: drag it to jump through the PDF
+            if (total > size.height) {
+                val w = rail * 0.45f
+                drawRoundRect(Color.White.copy(alpha = 0.18f), Offset(size.width - w - 4f, 0f), Size(w, size.height),
+                    androidx.compose.ui.geometry.CornerRadius(w / 2))
+                drawRoundRect(if (grab == Grab.Rail) edge else Color.White.copy(alpha = 0.85f),
+                    Offset(size.width - w - 4f, thumbTop()), Size(w, thumbH), androidx.compose.ui.geometry.CornerRadius(w / 2))
+            }
         }
     }
 }

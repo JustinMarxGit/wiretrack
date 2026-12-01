@@ -296,7 +296,7 @@ def _render(s: Session, items: list[Item]) -> list[dict]:
 
 
 @router.get("/items")
-def list_items(c: Viewer, s: DB, q: str = "", category_id: uuid.UUID | None = None, status: str = "",
+def list_items(c: Viewer, s: DB, q: str = "", category_id: str = "", status: str = "",
                stock_place_id: uuid.UUID | None = None, site_id: uuid.UUID | None = None, ticket: str = "",
                tag: str = "", has_serial: bool | None = None, low: bool = False, manufacturer: str = "",
                installed_from: date | None = None, installed_to: date | None = None, sort: str = "updated",
@@ -308,8 +308,18 @@ def list_items(c: Viewer, s: DB, q: str = "", category_id: uuid.UUID | None = No
         query = query.where(or_(Item.name.ilike(like), Item.serial.ilike(like), Item.part_number.ilike(like),
                                 Item.model.ilike(like), Item.manufacturer.ilike(like), Item.notes.ilike(like),
                                 Item.install_location.ilike(like)))
-    if category_id:
-        query = query.where(Item.category_id.in_(_descendants(s, category_id)))
+    if category_id.strip():
+        # One or more categories (with their subcategories), "none" for items without one
+        wanted, ids = category_id.split(","), set()
+        for x in (x.strip() for x in wanted if x.strip() and x.strip() != "none"):
+            try:
+                ids |= _descendants(s, uuid.UUID(x))
+            except ValueError:
+                raise ApiError(422, "bad_category", "That category isn't valid.") from None
+        conds = [Item.category_id.in_(ids)] if ids else []
+        if "none" in (x.strip() for x in wanted):
+            conds.append(Item.category_id.is_(None))
+        query = query.where(or_(*conds))
     if status:
         query = query.where(Item.status.in_([x for x in status.split(",") if x]))
     if stock_place_id:

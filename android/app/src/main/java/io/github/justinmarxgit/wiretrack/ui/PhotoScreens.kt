@@ -16,7 +16,6 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +30,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -95,72 +97,63 @@ private fun TopBar(title: String, onBack: () -> Unit, actions: @Composable () ->
 }
 
 /**
- * A photo or video filling the screen on black. Photos: pinch to zoom, drag to move, double-tap to zoom in and out;
- * turn them left or right (saved for everyone) and draw on them (saved as a new photo).
+ * Photos and videos filling the screen on black; swipe left and right through the others on the same ticket or item.
+ * Photos: pinch to zoom, drag to move, double-tap to zoom in and out; turn them left or right (saved for everyone) and
+ * draw on them (saved as a new photo).
  */
 @Composable
 fun MediaScreen(app: WireTrackApp, m: Sub.Media, canEdit: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val rev = MediaRevs.of(m.id, m.rev)
+    val pages = remember(m) {
+        m.group.map { Triple(it.id, it.kind, it.rev) }.takeIf { g -> g.any { it.first == m.id } } ?: listOf(Triple(m.id, m.kind, m.rev))
+    }
+    val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.first == m.id }.coerceAtLeast(0)) { pages.size }
+    val (id, kind, baseRev) = pages[pager.currentPage.coerceIn(0, pages.size - 1)]
+    val rev = MediaRevs.of(id, baseRev)
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var bars by remember { mutableStateOf(true) }
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val title = "${m.number} · ${if (m.kind == "video") "Video" else "Photo"}"
+    // While a photo is zoomed in, dragging moves it instead of going to the next one
+    var zoomed by remember { mutableStateOf(false) }
+    val title = "${m.number} · ${if (kind == "video") "Video" else "Photo"}" +
+        if (pages.size > 1) " ${pager.currentPage + 1}/${pages.size}" else ""
 
     fun turn(degrees: Int) {
         busy = true; error = null
         scope.launch {
-            try { MediaRevs.map[m.id] = app.api.rotateMedia(m.id, degrees).rev; scale = 1f; offset = Offset.Zero }
+            try { MediaRevs.map[id] = app.api.rotateMedia(id, degrees).rev }
             catch (e: Exception) { error = e.friendly() } finally { busy = false }
         }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (m.kind == "photo") {
-            // Loaded wider than the screen, so zooming in (or a tall PDF snip) stays sharp
-            val wide = (context.resources.displayMetrics.widthPixels * 3).coerceAtMost(4096)
-            val request = remember(m.id, rev) {
-                coil3.request.ImageRequest.Builder(context).data(app.api.fileUrl(m.id, rev))
-                    .size(coil3.size.Size(coil3.size.Dimension(wide), coil3.size.Dimension.Undefined)).build()
-            }
-            AsyncImage(request, contentDescription = "Photo", contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { bars = !bars }, onDoubleTap = {
-                            if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
-                        })
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 6f)
-                            offset = if (scale == 1f) Offset.Zero else offset + pan
-                        }
-                    }
-                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y))
-        } else {
-            VideoPlayer(app, m.id, Modifier.fillMaxSize(), fullscreen = true, onFullscreen = {})
+        HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !zoomed, key = { pages[it].first }) { page ->
+            val (pid, pkind, prev) = pages[page]
+            if (pkind == "photo") ZoomablePhoto(app, pid, MediaRevs.of(pid, prev),
+                onZoom = { if (page == pager.currentPage) zoomed = it }, onTap = { bars = !bars })
+            else VideoPlayer(app, pid, Modifier.fillMaxSize(), fullscreen = true, onFullscreen = {},
+                playing = page == pager.currentPage)
         }
-        if (bars || m.kind == "video") Column(Modifier.align(Alignment.TopCenter)) {
+        LaunchedEffect(pager.currentPage) { zoomed = false; error = null }
+        if (bars || kind == "video") Column(Modifier.align(Alignment.TopCenter)) {
             TopBar(title, onBack) {
-                if (m.kind == "photo" && canEdit) {
+                if (kind == "photo" && canEdit) {
                     IconButton(enabled = !busy, onClick = { turn(-90) }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Turn left", tint = Ink)
                     }
                     IconButton(enabled = !busy, onClick = { turn(90) }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateRight, "Turn right", tint = Ink)
                     }
-                    IconButton(onClick = { open(Sub.Draw(m.id, rev, m.number, m.ticketId, m.itemId)) }) {
+                    IconButton(onClick = { open(Sub.Draw(id, rev, m.number, m.ticketId, m.itemId)) }) {
                         Icon(Icons.Outlined.Brush, "Draw on it", tint = Ink)
                     }
                 }
-                if (m.kind == "video") IconButton(enabled = !busy, onClick = {
+                if (kind == "video") IconButton(enabled = !busy, onClick = {
                     busy = true; error = null
                     scope.launch {
                         try {
-                            val file = fetch(app, context.cacheDir, m.id, rev, "mp4")
+                            val file = fetch(app, context.cacheDir, id, rev, "mp4")
                             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
                             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -172,6 +165,46 @@ fun MediaScreen(app: WireTrackApp, m: Sub.Media, canEdit: Boolean, open: (Sub) -
         }
         if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
     }
+}
+
+/**
+ * One photo that zooms. One finger at normal size is left alone so the pager can swipe; two fingers, or any drag
+ * while zoomed in, zoom and move the photo.
+ */
+@Composable
+private fun ZoomablePhoto(app: WireTrackApp, id: String, rev: Long, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+    val context = LocalContext.current
+    var scale by remember(id, rev) { mutableStateOf(1f) }
+    var offset by remember(id, rev) { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(scale > 1f) { onZoom(scale > 1f) }
+    // Loaded wider than the screen, so zooming in (or a tall PDF snip) stays sharp
+    val wide = (context.resources.displayMetrics.widthPixels * 3).coerceAtMost(4096)
+    val request = remember(id, rev) {
+        coil3.request.ImageRequest.Builder(context).data(app.api.fileUrl(id, rev))
+            .size(coil3.size.Size(coil3.size.Dimension(wide), coil3.size.Dimension.Undefined)).build()
+    }
+    AsyncImage(request, contentDescription = "Photo", contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize()
+            .pointerInput(id) {
+                detectTapGestures(onTap = { onTap() }, onDoubleTap = {
+                    if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
+                })
+            }
+            .pointerInput(id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        if (fingers >= 2 || scale > 1f) {
+                            scale = (scale * event.calculateZoom()).coerceIn(1f, 6f)
+                            offset = if (scale == 1f) Offset.Zero else offset + event.calculatePan()
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y))
 }
 
 private suspend fun fetch(app: WireTrackApp, dir: File, id: String, rev: Long, ext: String): File = withContext(Dispatchers.IO) {

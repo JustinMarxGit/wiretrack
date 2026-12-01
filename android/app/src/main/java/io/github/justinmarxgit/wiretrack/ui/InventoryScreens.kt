@@ -31,6 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
@@ -127,20 +129,23 @@ private enum class Quick(val label: String, val status: String?, val low: Boolea
 
 /** Extra filters behind the Filters button. */
 data class ItemFilters(
-    val categoryId: String? = null, val stockPlaceId: String? = null, val siteId: String? = null,
+    /** Categories (each with its subcategories); [NO_CATEGORY] for items without one */
+    val categoryIds: Set<String> = emptySet(), val stockPlaceId: String? = null, val siteId: String? = null,
     val ticket: String = "", val tag: String? = null, val serial: Boolean? = null, val sort: String = "updated",
     val openChecklist: Boolean = false,
 ) {
-    val count get() = listOfNotNull(categoryId, stockPlaceId, siteId, ticket.ifBlank { null }, tag, serial).size +
+    val count get() = (if (categoryIds.isNotEmpty()) 1 else 0) + listOfNotNull(stockPlaceId, siteId, ticket.ifBlank { null }, tag, serial).size +
         (if (sort != "updated") 1 else 0) + (if (openChecklist) 1 else 0)
 
-    fun toMap(): Map<String, String> = listOfNotNull(categoryId?.let { "category_id" to it },
+    fun toMap(): Map<String, String> = listOfNotNull(categoryIds.takeIf { it.isNotEmpty() }?.let { "category_id" to it.sorted().joinToString(",") },
         stockPlaceId?.let { "stock_place_id" to it }, siteId?.let { "site_id" to it }, ticket.ifBlank { null }?.let { "ticket" to it },
         tag?.let { "tag" to it }, serial?.let { "has_serial" to it.toString() }, ("sort" to sort).takeIf { sort != "updated" },
         ("open_checklist" to "true").takeIf { openChecklist }).toMap()
 
     companion object {
-        fun from(m: Map<String, String>) = ItemFilters(m["category_id"], m["stock_place_id"], m["site_id"], m["ticket"] ?: "",
+        const val NO_CATEGORY = "none"
+        fun from(m: Map<String, String>) = ItemFilters(m["category_id"]?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+            m["stock_place_id"], m["site_id"], m["ticket"] ?: "",
             m["tag"], m["has_serial"]?.toBooleanStrictOrNull(), m["sort"] ?: "updated", m["open_checklist"] == "true")
     }
 }
@@ -171,13 +176,20 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
     val current = filters.toMap() + listOfNotNull(("quick" to quick.name).takeIf { quick != Quick.All },
         query.ifBlank { null }?.let { "q" to it })
 
+    // Fresh each time the tab opens, so a category made elsewhere can be filtered on straight away
+    LaunchedEffect(Unit) {
+        runCatching { InvCache.get(app, fresh = true) }.onSuccess { m ->
+            meta = m
+            val known = m.categories.map { it.id }.toSet() + ItemFilters.NO_CATEGORY
+            if (!known.containsAll(filters.categoryIds)) filters = filters.copy(categoryIds = filters.categoryIds intersect known)
+        }
+    }
     LaunchedEffect(query, quick, filters) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
         try {
-            meta = InvCache.get(app)
             items = app.api.items(mapOf(
                 "q" to query, "status" to quick.status, "low" to if (quick.low) "true" else null,
-                "category_id" to filters.categoryId, "stock_place_id" to filters.stockPlaceId,
+                "category_id" to filters.categoryIds.sorted().joinToString(",").ifBlank { null }, "stock_place_id" to filters.stockPlaceId,
                 "site_id" to filters.siteId, "ticket" to filters.ticket, "tag" to filters.tag,
                 "has_serial" to filters.serial?.toString(), "sort" to filters.sort,
                 "open_checklist" to if (filters.openChecklist) "true" else null,
@@ -242,6 +254,9 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Quick.entries.forEach { q -> FilterChip(selected = quick == q, onClick = { quick = q }, label = { Text(q.label) }) }
             }
+            meta?.takeIf { it.categories.isNotEmpty() }?.let { m ->
+                CategoryChips(m, filters.categoryIds) { filters = filters.copy(categoryIds = it) }
+            }
             // Saved filters: one tap brings back a search, quick filter and filters together
             if (saved.isNotEmpty() || current.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -291,6 +306,62 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
                         } else null) { open(Sub.Item(i.id)) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Category chips under the quick filters: tap several to see them together. A category with subcategories opens a
+ * second row to narrow it down; a category always includes its subcategories.
+ */
+@Composable
+private fun CategoryChips(meta: InvMeta, selected: Set<String>, onChange: (Set<String>) -> Unit) {
+    val children = remember(meta) { meta.categories.groupBy { it.parentId } }
+    fun below(id: String): Set<String> = children[id].orEmpty().flatMap { below(it.id) + it.id }.toSet()
+    fun total(id: String): Int = (meta.category(id)?.items ?: 0) + children[id].orEmpty().sumOf { total(it.id) }
+    fun topOf(id: String): String {
+        var cur = meta.category(id); var guard = 0
+        while (cur?.parentId != null && guard++ < 10) cur = meta.category(cur.parentId)
+        return cur?.id ?: id
+    }
+    val tops = children[null].orEmpty().sortedBy { it.name.lowercase() }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    val open = expanded?.takeIf { meta.category(it) != null && children[it].orEmpty().isNotEmpty() }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected.isEmpty(), { onChange(emptySet()); expanded = null }, { Text("All categories") })
+        tops.forEach { c ->
+            // On when it or anything under it is chosen
+            val family = below(c.id) + c.id
+            val on = selected.any { it in family }
+            FilterChip(on, {
+                if (on) { onChange(selected - family); if (expanded == c.id) expanded = null }
+                else { onChange(selected + c.id); expanded = c.id }
+            }, { Text("${c.name} ${total(c.id)}") },
+                trailingIcon = if (children[c.id].orEmpty().isNotEmpty()) { {
+                    Icon(if (open == c.id) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        "Subcategories", Modifier.size(18.dp).clickable { expanded = if (open == c.id) null else c.id })
+                } } else null)
+        }
+        FilterChip(ItemFilters.NO_CATEGORY in selected, {
+            onChange(if (ItemFilters.NO_CATEGORY in selected) selected - ItemFilters.NO_CATEGORY else selected + ItemFilters.NO_CATEGORY)
+        }, { Text("No category") })
+    }
+    if (open != null) {
+        val subs = below(open).mapNotNull { meta.category(it) }.sortedBy { meta.path(it.id).lowercase() }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(open in selected, { onChange(selected - below(open) + open) },
+                { Text("All ${meta.category(open)?.name}") })
+            subs.forEach { c ->
+                val on = c.id in selected
+                FilterChip(on, {
+                    // Picking a subcategory narrows the whole one down to just the subcategories picked
+                    val rest = selected - open
+                    val next = if (on) rest - c.id else rest + c.id
+                    onChange(if (next.none { it in below(open) } && topOf(c.id) == open && on) next + open else next)
+                }, { Text(meta.path(c.id).substringAfter(" › ") + " ${total(c.id)}") })
             }
         }
     }
@@ -350,10 +421,12 @@ private fun FiltersDialog(app: WireTrackApp, meta: InvMeta?, current: ItemFilter
             Column(Modifier.heightIn(max = 520.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Category", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(f.categoryId == null, { f = f.copy(categoryId = null) }, { Text("Any") })
-                    meta?.categories?.forEach { c ->
-                        FilterChip(f.categoryId == c.id, { f = f.copy(categoryId = c.id) }, { Text(meta.path(c.id)) })
+                    fun toggle(id: String) = f.copy(categoryIds = if (id in f.categoryIds) f.categoryIds - id else f.categoryIds + id)
+                    FilterChip(f.categoryIds.isEmpty(), { f = f.copy(categoryIds = emptySet()) }, { Text("Any") })
+                    meta?.categories?.sortedBy { meta.path(it.id).lowercase() }?.forEach { c ->
+                        FilterChip(c.id in f.categoryIds, { f = toggle(c.id) }, { Text(meta.path(c.id)) })
                     }
+                    FilterChip(ItemFilters.NO_CATEGORY in f.categoryIds, { f = toggle(ItemFilters.NO_CATEGORY) }, { Text("No category") })
                 }
                 Text("Stock place", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -579,7 +652,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
             if (u.error != null) TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
         }
         if (i.mediaList.isEmpty()) Muted("No photos yet. A photo of the label or serial plate helps later.")
-        else MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id)) }
+        else MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id, group = i.mediaList)) }
 
         // Device configurations
         i.configs?.let { configs ->

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
@@ -367,53 +368,104 @@ private fun eventText(e: TicketEvent): String {
     }
 }
 
-/** Notes and everything that happened, in time order, oldest first. Your own notes (any, for admins) can be changed. */
+/**
+ * Notes and everything that happened, in time order, oldest first. Each line is "who · when" over what happened;
+ * things one person did together share a line. Your own notes (any, for admins) have a pencil to change them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolean, open: (Sub) -> Unit, changed: () -> Unit) {
     var editing by remember { mutableStateOf<Note?>(null) }
     editing?.let { n -> EditNoteDialog(app, n, onDismiss = { editing = null }) { editing = null; changed() } }
-    data class Line(val at: String, val note: Note? = null, val event: TicketEvent? = null)
-    val lines = (t.notesList.map { Line(it.createdAt, note = it) } + t.history.map { Line(it.createdAt, event = it) })
-        .sortedBy { runCatching { java.time.OffsetDateTime.parse(it.at).toInstant() }.getOrNull() ?: java.time.Instant.MAX }
-    Text("Activity", style = MaterialTheme.typography.titleSmall)
-    if (lines.isEmpty()) Muted("Nothing yet.")
+    data class Line(val at: java.time.Instant, val iso: String, val actor: String, val note: Note? = null,
+                    val event: TicketEvent? = null)
+    fun instant(iso: String) = runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull() ?: java.time.Instant.MAX
+    val lines = (t.notesList.map { Line(instant(it.createdAt), it.createdAt, it.author, note = it) } +
+        t.history.map { Line(instant(it.createdAt), it.createdAt, it.actor, event = it) }).sortedBy { it.at }
+    // Events by the same person within two minutes of each other go under one header
+    val groups = mutableListOf<MutableList<Line>>()
     lines.forEach { l ->
-        l.note?.let { n ->
+        val last = groups.lastOrNull()?.last()
+        if (l.event != null && last?.event != null && last.actor == l.actor &&
+            java.time.Duration.between(last.at, l.at).abs() <= java.time.Duration.ofMinutes(2)) groups.last().add(l)
+        else groups.add(mutableListOf(l))
+    }
+    if (lines.isEmpty()) Muted("No notes yet.")
+    groups.forEach { g ->
+        val first = g.first()
+        val n = first.note
+        if (n != null) {
             val mine = canEditAll || (myId != null && n.authorId == myId)
             val waiting = n.author.startsWith("You (")
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.clickable(enabled = mine && !waiting) { editing = n }) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    Muted("${n.author} · ${shortTime(n.createdAt)}${if (n.editedAt != null) " · edited" else ""}" +
-                        if (mine && !waiting) " · tap to change" else "")
-                    n.part?.let { p ->
-                        // Written with a part: which one, tap to open it
-                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small,
-                            onClick = { open(Sub.Item(p.id)) }, modifier = Modifier.padding(top = 6.dp)) {
-                            Text((if (p.installed) "Installed " else "Added ") + listOfNotNull("${p.amount} ${p.name}".trim(),
-                                p.serial?.let { "SN $it" }, p.spot?.let { "at $it" }).joinToString(" · "),
-                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 12.dp)) {
+                    ActivityHeader(n.author, shortTime(n.createdAt) + if (n.editedAt != null) " · edited" else "") {
+                        if (mine && !waiting) IconButton(onClick = { editing = n }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.Edit, "Change note", Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Text(n.body, Modifier.padding(top = 4.dp))
+                    Column(Modifier.padding(end = 8.dp)) {
+                        n.part?.let { p ->
+                            // Written with a part: which one, tap to open it
+                            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small,
+                                onClick = { open(Sub.Item(p.id)) }, modifier = Modifier.padding(bottom = 4.dp)) {
+                                Text((if (p.installed) "Installed " else "Added ") + listOfNotNull("${p.amount} ${p.name}".trim(),
+                                    p.serial?.let { "SN $it" }, p.spot?.let { "at $it" }).joinToString(" · "),
+                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                        Text(n.body)
+                    }
                 }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                ActivityHeader(first.actor, shortTime(first.iso)) {}
+                g.forEach { l -> EventLine(l.event!!, open) }
             }
         }
-        l.event?.let { e ->
-            val target = e.details.str("ticket_id")
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)
-                .then(if (target != null) Modifier.clickable { open(Sub.Ticket(target)) } else Modifier),
-                verticalAlignment = Alignment.Top) {
-                Box(Modifier.padding(top = 7.dp).size(8.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
-                Column(Modifier.padding(start = 10.dp)) {
-                    Text("${e.actor} ${eventText(e)}", style = MaterialTheme.typography.bodyMedium,
-                        color = if (target != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                    e.details.str("message")?.let { Text("\"$it\"", style = MaterialTheme.typography.bodyMedium) }
-                    Text(shortTime(e.createdAt), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+    }
+}
+
+/** "Sam Baker" on the left, a small time on the right, and room for a button after it. */
+@Composable
+private fun ActivityHeader(who: String, time: String, trailing: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(who, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        trailing()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EventLine(e: TicketEvent, open: (Sub) -> Unit) {
+    val target = e.details.str("ticket_id")
+    Column(Modifier.fillMaxWidth().then(if (target != null) Modifier.clickable { open(Sub.Ticket(target)) } else Modifier)
+        .padding(vertical = 2.dp)) {
+        if (e.action == "status") {
+            // The same coloured pills as the status at the top
+            val to = e.details.str("to")
+            val was = e.details.str("was")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                if (was != null) {
+                    Text("Changed status from", style = MaterialTheme.typography.bodyMedium)
+                    StatusPill(MetaCache.label(was), color = statusColor(was))
+                    Text("to", style = MaterialTheme.typography.bodyMedium)
+                } else Text("Changed status to", style = MaterialTheme.typography.bodyMedium)
+                if (to != null) StatusPill(MetaCache.label(to), color = statusColor(to))
+                else Text(e.details.str("label") ?: "", style = MaterialTheme.typography.bodyMedium)
             }
+        } else {
+            Text(eventText(e).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
+                color = if (target != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        }
+        e.details.str("message")?.let {
+            Text("\"$it\"", style = MaterialTheme.typography.bodyMedium, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -74,7 +74,9 @@ sealed interface Sub {
     data class Site(val id: String?) : Sub
     /** A photo or video; ticketId/itemId: what it belongs to (drawing on it saves a new photo there) */
     data class Media(val id: String, val kind: String, val number: String, val rev: Long = 0,
-                     val ticketId: String? = null, val itemId: String? = null) : Sub
+                     val ticketId: String? = null, val itemId: String? = null,
+                     /** Everything next to it, to swipe through */
+                     val group: List<io.github.justinmarxgit.wiretrack.data.MediaItem> = emptyList()) : Sub
     data class Draw(val mediaId: String, val rev: Long, val number: String, val ticketId: String?, val itemId: String?) : Sub
     data object AppUpdate : Sub
     data object Server : Sub

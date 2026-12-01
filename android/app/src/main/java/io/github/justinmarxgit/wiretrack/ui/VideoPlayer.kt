@@ -4,6 +4,7 @@ import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,7 +25,7 @@ import io.github.justinmarxgit.wiretrack.WireTrackApp
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayer(app: WireTrackApp, mediaId: String, modifier: Modifier = Modifier, fullscreen: Boolean = false,
-                onFullscreen: (Boolean) -> Unit = {}) {
+                onFullscreen: (Boolean) -> Unit = {}, playing: Boolean = true) {
     val context = LocalContext.current
     val player = remember(mediaId) {
         val source = DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(app.api.client))
@@ -35,6 +36,8 @@ fun VideoPlayer(app: WireTrackApp, mediaId: String, modifier: Modifier = Modifie
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    // Swiped away to another photo or video: it stops
+    LaunchedEffect(player, playing) { if (playing) player.playWhenReady = true else player.pause() }
     AndroidView(
         factory = {
             PlayerView(it).apply {

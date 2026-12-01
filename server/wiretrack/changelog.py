@@ -5,6 +5,26 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.8.0",
+        "title": "A tidier ticket, swipe through photos, category filters",
+        "items": [
+            "The ticket page is split up: the title, description, site and person in one card at the top, then a "
+            "row of icons (timer, add time, add part, note, and a paperclip for photos and videos), then Notes and "
+            "Photos & videos as two tabs.",
+            "The status is a coloured button at the top right: tap it to change it. Who opened the ticket is under "
+            "⋮ → Ticket info.",
+            "Activity is shorter: who and when on one line, what happened below, and status changes in their "
+            "coloured pills. The pencil on a note changes it.",
+            "Adding time from inside a ticket puts it on that ticket; there's nothing to choose.",
+            "Swipe left and right between a ticket's or item's photos and videos.",
+            "Priority shows in the ticket list rather than inside the ticket.",
+            "Inventory: tap categories under the filters to see one or several at once, narrow a category down to "
+            "its subcategories, or see items without one. New categories show up straight away.",
+            "Snipping from a PDF scrolls freely: flick to scroll (inside a big box too), two fingers scroll "
+            "anywhere, and the handle on the right jumps through the PDF.",
+        ],
+    },
+    {
         "version": "0.7.0",
         "title": "Select text on PDFs, better snips, a cleaner map",
         "items": [
