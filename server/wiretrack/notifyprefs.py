@@ -16,6 +16,7 @@ KINDS = [
     ("absorbed", "Absorbed tickets", "A ticket you follow is absorbed into another one", "phone", True),
     ("due_today", "Due today", "Your tickets due today, in the morning", "phone", False),
     ("overdue", "Overdue", "Your tickets past their due day, each morning", "phone", False),
+    ("queue", "In my queues", "A ticket lands in a queue you're in (e.g. Accounts, to invoice)", "phone", False),
     ("recurring", "Recurring tickets", "A recurring ticket is made for you", "phone", False),
 ]
 LEVELS = ("phone", "inbox", "off")

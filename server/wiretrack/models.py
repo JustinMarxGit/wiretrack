@@ -277,12 +277,30 @@ class Ticket(Base):
     # Closed by being absorbed into another ticket at the same site; it otherwise stays as it was
     absorbed_into_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"),
                                                                index=True)
+    # The team queue it's waiting in (e.g. Accounts, to invoice); its members see it and can take it
+    queue_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("queues.id", ondelete="SET NULL"), index=True)
     # The job report as edited for the customer (texts, which notes, photos and parts); None = as the ticket is
     jobcard: Mapped[dict | None] = mapped_column()
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rev: Mapped[int] = _rev()
+
+
+class Queue(Base):
+    """A team's queue (Accounts, Office, Stores): tickets wait here for whoever in it picks them up."""
+    __tablename__ = "queues"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    color: Mapped[str] = mapped_column(String(7), default="#1565C0", server_default="#1565C0", nullable=False)
+    created_at: Mapped[datetime] = _now()
+
+
+class QueueMember(Base):
+    __tablename__ = "queue_members"
+    queue_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("queues.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
 
 
 class Note(Base):

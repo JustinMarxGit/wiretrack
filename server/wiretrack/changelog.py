@@ -5,6 +5,25 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.10.0",
+        "title": "Queues and a workflow that fits your team",
+        "items": [
+            "Queues (More → Queues, for admins): a team's place for tickets, like Accounts to invoice and close. Its "
+            "members see the tickets in it, are told when one arrives, and can take it. \"My queues\" in Tickets "
+            "shows them.",
+            "Workflow rules (More → Workflow): when a ticket is set to a status (from any or certain statuses), put "
+            "it in a queue or take it out, assign it (nobody, who opened it, or a person), set its priority and add "
+            "or remove tags. The ticket's activity says which rule did it.",
+            "Limits per status, all optional: who can set it (roles or queues), which statuses can follow it, and "
+            "what's needed first (a note written then, a photo, time, a part, someone assigned, a site).",
+            "The status menu greys out what isn't allowed and says why, and asks for the note when one is needed. "
+            "Admins can be allowed to go past the limits to fix mistakes.",
+            "A ticket's queue shows at the top of it; tap to take it, move it to another queue or take it out. "
+            "⋮ → Put in a queue… adds one by hand.",
+            "New notification kind: In my queues.",
+        ],
+    },
+    {
         "version": "0.9.0",
         "title": "Choose what you're told about",
         "items": [

@@ -196,7 +196,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
 
     suspend fun tickets(q: String = "", open: Boolean? = true, assignee: String = "", siteId: String? = null,
                         sort: String = "updated", due: String? = null, following: Boolean = false, tag: String? = null,
-                        sentToMe: Boolean = false): List<Ticket> {
+                        sentToMe: Boolean = false, queue: String? = null): List<Ticket> {
         val params = buildList {
             if (q.isNotBlank()) add("q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
             if (open != null) add("open=$open")
@@ -206,6 +206,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
             if (due != null) add("due=$due")
             if (following) add("following=true")
             if (sentToMe) add("sent_to_me=true")
+            if (!queue.isNullOrBlank()) add("queue=$queue")
             if (!tag.isNullOrBlank()) add("tag=" + java.net.URLEncoder.encode(tag, "UTF-8"))
         }
         val list: List<Ticket> = try {
@@ -329,6 +330,16 @@ class Api(private val session: Session, val offline: Offline? = null) {
     suspend fun inbox(unread: Boolean = false, afterRev: Long = 0) =
         get<List<InboxItem>>("/api/inbox?limit=200" + (if (unread) "&unread=true" else "") + (if (afterRev > 0) "&after_rev=$afterRev" else ""))
     suspend fun inboxCount() = get<InboxCount>("/api/inbox/count")
+    suspend fun queues() = get<List<QueueInfo>>("/api/queues")
+    suspend fun saveQueue(id: String?, name: String, description: String, color: String, members: List<String>) =
+        send<QueueInfo>(if (id == null) "POST" else "PUT", "/api/queues" + (id?.let { "/$it" } ?: ""), buildJsonObject {
+            put("name", name); put("description", description); put("color", color)
+            put("members", kotlinx.serialization.json.JsonArray(members.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        })
+    suspend fun deleteQueue(id: String) = call("DELETE", "/api/queues/$id")
+    suspend fun workflow() = get<WorkflowResponse>("/api/settings/workflow")
+    suspend fun saveWorkflow(w: WorkflowSettings) = send<WorkflowResponse>("PUT", "/api/settings/workflow",
+        json.encodeToJsonElement(WorkflowSettings.serializer(), w) as JsonObject)
     suspend fun notifySettings() = get<NotifySettingsResponse>("/api/inbox/settings")
     suspend fun saveNotifySettings(settings: NotifySettings) = send<NotifySettingsResponse>("PUT", "/api/inbox/settings",
         json.encodeToJsonElement(NotifySettings.serializer(), settings) as JsonObject)

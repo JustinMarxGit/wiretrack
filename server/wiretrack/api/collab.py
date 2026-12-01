@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .. import activity, audit, report, settings
+from .. import activity, audit, report, settings, workflow
 from ..auth import Caller, client_ip, now, requires
 from ..db import DB
 from ..errors import ApiError, bad_request, forbidden, not_found
@@ -320,6 +320,8 @@ def bulk(body: BulkBody, c: requires("tickets.edit"), s: DB):
     for tid in dict.fromkeys(body.ids):
         try:
             t = _ticket(s, c, tid)
+            if body.status:
+                workflow.check(s, c, t, body.status)
             before = {"status": t.status, "priority": t.priority, "assignee_id": t.assignee_id,
                       "site_id": t.site_id, "due": (t.due_date, t.due_time), "tags": list(t.tags),
                       "title": t.title, "description": t.description}

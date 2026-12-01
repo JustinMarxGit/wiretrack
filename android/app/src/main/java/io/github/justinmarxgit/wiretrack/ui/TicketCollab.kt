@@ -365,6 +365,7 @@ private fun eventText(e: TicketEvent): String {
         "time" -> if (d.str("running") == "true") "${d.str("who")} started the timer"
             else "logged ${d.str("minutes")?.toIntOrNull()?.let { duration(it) } ?: "time"} for ${d.str("who")}"
         "recurring" -> "made by the recurring ticket \"${d.str("name")}\""
+        "queue" -> d.str("to")?.let { "put it in the $it queue" } ?: "took it out of its queue"
         else -> e.action.replace('_', ' ')
     }
 }
@@ -461,7 +462,9 @@ private fun EventLine(e: TicketEvent, open: (Sub) -> Unit) {
                 else Text(e.details.str("label") ?: "", style = MaterialTheme.typography.bodyMedium)
             }
         } else {
-            Text(eventText(e).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
+            // Done by a workflow rule: which one
+            Text(eventText(e).replaceFirstChar { it.uppercase() } + (e.details.str("rule")?.let { " (rule: $it)" } ?: ""),
+                style = MaterialTheme.typography.bodyMedium,
                 color = if (target != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         }
         e.details.str("message")?.let {

@@ -15,11 +15,23 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from .. import activity, audit, config, settings
+from .. import activity, audit, config, settings, workflow
 from ..auth import Caller, CurrentCaller, client_ip, now, requires
 from ..db import DB
 from ..errors import bad_request, forbidden, not_found
-from ..models import Media, Note, Site, Ticket, TicketEvent, TicketFollower, TicketLink, Tombstone, User
+from ..models import (
+    Media,
+    Note,
+    Queue,
+    QueueMember,
+    Site,
+    Ticket,
+    TicketEvent,
+    TicketFollower,
+    TicketLink,
+    Tombstone,
+    User,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -81,7 +93,13 @@ def _uuid_or_400(value: str | None, what: str) -> uuid.UUID | None:
 @router.get("/meta")
 def meta(c: CurrentCaller, s: DB):
     """Lists the app needs for pickers."""
-    return {"statuses": statuses(s), "priorities": PRIORITIES, "server_time": now(), "today": today()}
+    mine = workflow.my_queues(s, c.user.id)
+    queues = [{"id": str(q.id), "name": q.name, "color": q.color, "mine": q.id in mine}
+              for q in s.scalars(select(Queue).order_by(Queue.name))]
+    wf = workflow.get(s)
+    return {"statuses": statuses(s), "priorities": PRIORITIES, "server_time": now(), "today": today(),
+            "queues": queues, "workflow": {"statuses": wf.get("statuses", {}),
+                                           "bypass": bool(wf.get("admins_bypass", True)) and c.has("settings.manage")}}
 
 
 @router.get("/people")
@@ -230,6 +248,8 @@ def can_see(c: Caller, t: Ticket, s: Session | None = None) -> bool:
         return False
     if c.has("tickets.view_all") or c.user.id in (t.assignee_id, t.created_by):
         return True
+    if s is not None and t.queue_id and s.get(QueueMember, (t.queue_id, c.user.id)) is not None:
+        return True  # waiting in one of my queues
     return s is not None and s.get(TicketFollower, (t.id, c.user.id)) is not None
 
 
@@ -262,8 +282,9 @@ def _overdue(t: Ticket, closed: set[str]) -> bool:
 
 
 def ticket_json(s: Session, t: Ticket, names: dict, sites: dict, counts: dict | None = None,
-                closed: set[str] | None = None, absorbed_into: dict | None = None) -> dict:
+                closed: set[str] | None = None, absorbed_into: dict | None = None, queues: dict | None = None) -> dict:
     site = sites.get(t.site_id)
+    q = (queues or {}).get(t.queue_id) if t.queue_id else None
     out = {
         "id": str(t.id), "number": t.number, "title": t.title, "description": t.description,
         "status": t.status, "priority": t.priority,
@@ -273,6 +294,7 @@ def ticket_json(s: Session, t: Ticket, names: dict, sites: dict, counts: dict | 
         "due_time": t.due_time.strftime("%H:%M") if t.due_time else None,
         "overdue": _overdue(t, closed if closed is not None else closed_keys(s)), "tags": t.tags,
         "absorbed_into": (absorbed_into or {}).get(t.absorbed_into_id) if t.absorbed_into_id else None,
+        "queue": {"id": str(q.id), "name": q.name, "color": q.color} if q else None,
         "created_at": t.created_at, "updated_at": t.updated_at, "closed_at": t.closed_at, "rev": t.rev,
     }
     if counts is not None:
@@ -297,7 +319,9 @@ def _render(s: Session, tickets: list[Ticket], with_counts: bool = True) -> list
     parent_ids = {t.absorbed_into_id for t in tickets if t.absorbed_into_id}
     parents = {p.id: {"id": str(p.id), "number": p.number, "title": p.title}
                for p in s.scalars(select(Ticket).where(Ticket.id.in_(parent_ids)))} if parent_ids else {}
-    return [ticket_json(s, t, names, sites, counts if with_counts else None, closed, parents) for t in tickets]
+    queue_ids = {t.queue_id for t in tickets if t.queue_id}
+    queues = {q.id: q for q in s.scalars(select(Queue).where(Queue.id.in_(queue_ids)))} if queue_ids else {}
+    return [ticket_json(s, t, names, sites, counts if with_counts else None, closed, parents, queues) for t in tickets]
 
 
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
@@ -307,11 +331,19 @@ PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = "", open: bool | None = None,
                  site_id: uuid.UUID | None = None, assignee: str = "", limit: int = Query(default=100, le=500),
                  offset: int = 0, sort: str = "updated", tag: str = "", due: str = "", following: bool = False,
-                 sent_to_me: bool = False):
+                 sent_to_me: bool = False, queue: str = ""):
     query = select(Ticket)
     mine = select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)
+    my_queues = select(QueueMember.queue_id).where(QueueMember.user_id == c.user.id)
     if not c.has("tickets.view_all"):
-        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.created_by == c.user.id, Ticket.id.in_(mine)))
+        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.created_by == c.user.id, Ticket.id.in_(mine),
+                                Ticket.queue_id.in_(my_queues)))
+    if queue == "mine":
+        query = query.where(Ticket.queue_id.in_(my_queues))
+    elif queue == "none":
+        query = query.where(Ticket.queue_id.is_(None))
+    elif queue:
+        query = query.where(Ticket.queue_id == _uuid_or_400(queue, "queue"))
     if following:
         query = query.where(Ticket.id.in_(mine))
     if sent_to_me:
@@ -512,6 +544,10 @@ class TicketChange(BaseModel):
     clear_due_date: bool = False
     clear_due_time: bool = False
     tags: list[str] | None = None
+    queue_id: uuid.UUID | None = None
+    clear_queue: bool = False
+    # Written with a status change (some statuses ask for one); goes on the ticket as a note
+    note: str | None = Field(default=None, max_length=20000)
 
 
 @router.patch("/tickets/{ticket_id}")
@@ -520,8 +556,10 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
     _check_fields(s, c, body.status, body.priority, body.site_id, body.assignee_id, t.assignee_id)
     if body.clear_assignee and t.assignee_id not in (None, c.user.id) and not c.has("tickets.assign"):
         raise forbidden("You can't take someone else off a ticket.")
+    if body.status is not None:
+        workflow.check(s, c, t, body.status, body.note)
     changes = body.model_dump(exclude_none=True, exclude={"clear_site", "clear_assignee", "clear_due_date",
-                                                          "clear_due_time"})
+                                                          "clear_due_time", "clear_queue", "queue_id", "note"})
     if "title" in changes:
         changes["title"] = changes["title"].strip()
     if "tags" in changes:
@@ -538,6 +576,15 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
         t.due_date, t.due_time = None, None
     if body.clear_due_time:
         t.due_time = None
+    if body.note and body.note.strip():
+        s.add(Note(ticket_id=t.id, author_id=c.user.id, body=body.note.strip()))
+    if body.clear_queue and t.queue_id is not None:
+        workflow.set_queue(s, c.user, t, None)
+    elif body.queue_id and body.queue_id != t.queue_id:
+        q = s.get(Queue, body.queue_id)
+        if q is None:
+            raise not_found("That queue")
+        workflow.set_queue(s, c.user, t, q)
     if t.status != before["status"]:
         closed = closed_keys(s)
         if t.status in closed and t.closed_at is None:
@@ -585,6 +632,8 @@ def record_changes(s: Session, c: Caller, t: Ticket, before: dict, message: str 
         activity.event(s, t, c.user, "tags", tags=list(t.tags))
     if t.title != before["title"] or t.description != before["description"]:
         activity.event(s, t, c.user, "edited")
+    if t.status != before["status"]:
+        workflow.apply(s, c, t, before["status"])
 
 
 @router.delete("/tickets/{ticket_id}")

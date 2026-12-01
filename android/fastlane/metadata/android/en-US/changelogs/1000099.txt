@@ -1,0 +1,4 @@
+• Team queues (e.g. Accounts): members see and take the tickets waiting there
+• Workflow rules: when a ticket is set to a status, put it in a queue, assign, tag it
+• Limits per status: who can set it, what comes next, what's needed first
+• Status menu shows what's allowed; asks for a note when one is needed

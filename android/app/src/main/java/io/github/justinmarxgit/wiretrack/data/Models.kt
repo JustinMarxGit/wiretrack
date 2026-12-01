@@ -122,7 +122,41 @@ data class Ref(val id: String, val name: String)
 data class StatusDef(val key: String = "", val label: String, val closed: Boolean = false, val color: String = "#6B6A64")
 
 @Serializable
-data class Meta(val statuses: List<StatusDef> = emptyList(), val priorities: List<String> = emptyList())
+data class Meta(val statuses: List<StatusDef> = emptyList(), val priorities: List<String> = emptyList(),
+                val queues: List<QueueRef> = emptyList(), val workflow: MetaWorkflow = MetaWorkflow())
+
+/** A team queue; mine: I'm in it */
+@Serializable
+data class QueueRef(val id: String, val name: String, val color: String = "#1565C0", val mine: Boolean = false)
+
+/** What the workflow allows, so the app can say so before trying; bypass: I'm an admin who isn't held to it */
+@Serializable
+data class MetaWorkflow(val statuses: Map<String, StatusLimits> = emptyMap(), val bypass: Boolean = false)
+
+/** Per status: who can set it (roles or queues), what can come next, and what's needed first */
+@Serializable
+data class StatusLimits(val roles: List<String> = emptyList(), val queues: List<String> = emptyList(),
+                        val next: List<String> = emptyList(), val requires: List<String> = emptyList())
+
+/** When a ticket moves (from any or some statuses) to one status: what happens by itself */
+@Serializable
+data class WorkflowRule(val id: String? = null, val name: String = "", val on: Boolean = true,
+                        val from: List<String> = emptyList(), val to: String = "", val queue: String? = null,
+                        val assign: String = "keep", val priority: String? = null,
+                        @SerialName("add_tags") val addTags: List<String> = emptyList(),
+                        @SerialName("remove_tags") val removeTags: List<String> = emptyList(), val notify: Boolean = true)
+
+@Serializable
+data class WorkflowSettings(val statuses: Map<String, StatusLimits> = emptyMap(), val rules: List<WorkflowRule> = emptyList(),
+                            @SerialName("admins_bypass") val adminsBypass: Boolean = true)
+
+@Serializable
+data class WorkflowResponse(val workflow: WorkflowSettings = WorkflowSettings(), val roles: List<NamedRef> = emptyList(),
+                            val requirements: Map<String, String> = emptyMap())
+
+@Serializable
+data class QueueInfo(val id: String, val name: String, val description: String = "", val color: String = "#1565C0",
+                     val waiting: Int = 0, val members: List<NamedRef> = emptyList())
 
 @Serializable
 data class Person(val id: String, val name: String, val username: String = "")
@@ -195,6 +229,8 @@ data class Ticket(
     val overdue: Boolean = false,
     val tags: List<String> = emptyList(),
     @SerialName("absorbed_into") val absorbedInto: TicketBrief? = null,
+    /** The team queue it's waiting in */
+    val queue: QueueRef? = null,
     val absorbed: List<TicketBrief> = emptyList(),
     val links: List<TicketLinkInfo> = emptyList(),
     val history: List<TicketEvent> = emptyList(),

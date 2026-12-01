@@ -87,7 +87,7 @@ class Alerts(private val app: WireTrackApp) {
     /** A channel per kind, in a "Tickets" group, so Android's own settings can set each one's sound. */
     fun channels() {
         val nm = app.getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(channel("sent")) != null) return
+        if (KIND_CHANNELS.all { nm.getNotificationChannel(channel(it.first)) != null }) return
         nm.createNotificationChannelGroup(android.app.NotificationChannelGroup("tickets", "Tickets"))
         KIND_CHANNELS.forEach { (kind, name, about) ->
             nm.createNotificationChannel(NotificationChannel(channel(kind), name, NotificationManager.IMPORTANCE_DEFAULT)
@@ -152,6 +152,7 @@ class Alerts(private val app: WireTrackApp) {
             Triple("absorbed", "Absorbed tickets", "A ticket you follow is absorbed into another"),
             Triple("due_today", "Due today", "Your tickets due today"),
             Triple("overdue", "Overdue", "Your tickets past their due day"),
+            Triple("queue", "In my queues", "A ticket lands in a queue you're in"),
             Triple("recurring", "Recurring tickets", "A recurring ticket is made for you"),
         )
 

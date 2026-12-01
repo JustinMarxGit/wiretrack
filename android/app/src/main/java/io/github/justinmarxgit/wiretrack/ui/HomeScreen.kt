@@ -13,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.MoveToInbox
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -94,6 +96,8 @@ sealed interface Sub {
     data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
     data object Inbox : Sub
     data object Notifications : Sub
+    data object Queues : Sub
+    data object Workflow : Sub
     data object PlanSettings : Sub
     data class JobCard(val ticketId: String, val number: String) : Sub
     data object Statuses : Sub
@@ -185,7 +189,8 @@ fun HomeScreen(app: WireTrackApp) {
             Sub.NewUser -> NewUserScreen(app, onBack = back)
             is Sub.User -> UserScreen(app, top.id, me, onBack = back)
             is Sub.Ticket -> TicketScreen(app, top.id, canEdit = me?.can("tickets.edit") == true,
-                canDelete = me?.can("tickets.delete") == true, myId = me?.id, open = { stack.add(it) }, onBack = back)
+                canDelete = me?.can("tickets.delete") == true, myId = me?.id, open = { stack.add(it) }, onBack = back,
+                myRoleId = me?.role?.id)
             is Sub.NewTicket -> NewTicketScreen(app, top.site, myId = me?.id, onBack = back, onCreated = { id ->
                 stack.removeLastOrNull(); stack.add(Sub.Ticket(id))
             })
@@ -220,6 +225,8 @@ fun HomeScreen(app: WireTrackApp) {
             is Sub.Pdf -> PdfScreen(app, top.id, top.title, onBack = back, url = top.url)
             Sub.Inbox -> InboxScreen(app, open = { stack.add(it) }, onBack = back)
             Sub.Notifications -> NotificationsScreen(app, open = { stack.add(it) }, onBack = back)
+            Sub.Queues -> QueuesScreen(app, onBack = back)
+            Sub.Workflow -> WorkflowScreen(app, open = { stack.add(it) }, onBack = back)
             Sub.PlanSettings -> PlanSettingsScreen(app, onBack = back)
             is Sub.JobCard -> JobCardScreen(app, top.ticketId, top.number, open = { stack.add(it) }, onBack = back)
             Sub.Statuses -> StatusesScreen(app, onBack = back)
@@ -317,6 +324,8 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
             if (me.can("users.manage")) MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
             if (me.can("settings.manage")) {
                 MenuRow("Ticket statuses", "Add, rename, colour and order statuses", Icons.AutoMirrored.Outlined.Label) { open(Sub.Statuses) }
+                MenuRow("Queues", "Team queues, like Accounts to invoice", Icons.Outlined.MoveToInbox) { open(Sub.Queues) }
+                MenuRow("Workflow", "How tickets move: rules and limits per status", Icons.Outlined.AccountTree) { open(Sub.Workflow) }
                 MenuRow("Job report details", "Your company on job reports", Icons.Outlined.Description) { open(Sub.ReportDetails) }
             }
         }

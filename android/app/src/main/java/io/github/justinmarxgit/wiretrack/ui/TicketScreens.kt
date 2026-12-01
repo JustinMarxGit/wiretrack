@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.KeyboardDoubleArrowUp
 import androidx.compose.material.icons.outlined.MoreTime
+import androidx.compose.material.icons.outlined.MoveToInbox
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
@@ -157,7 +158,8 @@ fun StatusPill(text: String, closed: Boolean = false, color: Color? = null) {
 // The Tickets tab -------------------------------------------------------------------------------
 
 private enum class Filter(val label: String) {
-    Open("Open"), Mine("Mine"), SentToMe("Sent to me"), Following("Following"), Overdue("Overdue"), Today("Due today"),
+    Open("Open"), Mine("Mine"), Queues("My queues"), SentToMe("Sent to me"), Following("Following"), Overdue("Overdue"),
+    Today("Due today"),
     Closed("Closed"), All("All")
 }
 
@@ -171,7 +173,9 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
     var filter by rememberSaveable { mutableStateOf(Filter.Open) }
     var sort by rememberSaveable { mutableStateOf("updated") }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
-    var tickets by rememberCached<List<Ticket>>("tickets:$filter|$query|$sort|$tag")
+    var queuePick by rememberSaveable { mutableStateOf<String?>(null) }  // one of my queues, or all of them
+    var queueMenu by remember { mutableStateOf(false) }
+    var tickets by rememberCached<List<Ticket>>("tickets:$filter|$query|$sort|$tag|$queuePick")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -186,7 +190,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
     val atSite = here?.takeIf { it.id != showAllAt }
     val sent by app.offline.sent.collectAsState()
 
-    LaunchedEffect(query, filter, reload, atSite?.id, sent, sort, tag) {
+    LaunchedEffect(query, filter, reload, atSite?.id, sent, sort, tag, queuePick) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250) // wait for typing to pause
         try {
             if (reload > 0) MetaCache.refresh(app) else MetaCache.get(app)
@@ -194,6 +198,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
             tickets = when (filter) {
                 Filter.Open -> app.api.tickets(query, open = true, siteId = site, sort = sort, tag = tag)
                 Filter.Mine -> app.api.tickets(query, open = true, assignee = "me", siteId = site, sort = sort, tag = tag)
+                Filter.Queues -> app.api.tickets(query, open = null, queue = queuePick ?: "mine", siteId = site, sort = sort, tag = tag)
                 Filter.SentToMe -> app.api.tickets(query, open = true, sentToMe = true, siteId = site, sort = sort, tag = tag)
                 Filter.Following -> app.api.tickets(query, open = true, following = true, siteId = site, sort = sort, tag = tag)
                 Filter.Overdue -> app.api.tickets(query, open = null, due = "overdue", siteId = site, sort = sort, tag = tag)
@@ -311,7 +316,8 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Filter.entries.forEach { f ->
+                val myQueues = MetaCache.meta?.queues.orEmpty().filter { it.mine }
+                Filter.entries.filter { it != Filter.Queues || myQueues.isNotEmpty() }.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
                 }
             }
@@ -320,6 +326,17 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
                     TextButton(onClick = { sortMenu = true }) { Text("Sort: " + (SORTS.firstOrNull { it.first == sort }?.second ?: sort)) }
                     DropdownMenu(sortMenu, { sortMenu = false }) {
                         SORTS.forEach { (k, l) -> DropdownMenuItem(text = { Text(l) }, onClick = { sort = k; sortMenu = false }) }
+                    }
+                }
+                val myQueues = MetaCache.meta?.queues.orEmpty().filter { it.mine }
+                if (filter == Filter.Queues && myQueues.size > 1) Box {
+                    TextButton(onClick = { queueMenu = true }) {
+                        Text(myQueues.firstOrNull { it.id == queuePick }?.name ?: "All my queues")
+                    }
+                    DropdownMenu(queueMenu, { queueMenu = false }) {
+                        DropdownMenuItem(text = { Text("All my queues") }, onClick = { queuePick = null; queueMenu = false })
+                        myQueues.forEach { q -> DropdownMenuItem(text = { Text(q.name) }, leadingIcon = { QueueDot(q.color) },
+                            onClick = { queuePick = q.id; queueMenu = false }) }
                     }
                 }
                 if (tags.isNotEmpty() || tag != null) Box {
@@ -405,7 +422,7 @@ private fun TicketCard(t: Ticket, look: io.github.justinmarxgit.wiretrack.data.L
                 val bits = listOfNotNull(t.site?.name?.takeIf { look.ticketCardSite },
                     t.assignee?.name?.takeIf { look.ticketCardAssignee }, if (t.media > 0) "${t.media} photo/video" else null,
                     if (t.notes > 0) "${t.notes} note${if (t.notes == 1) "" else "s"}" else null,
-                    t.absorbedInto?.let { "absorbed into ${it.number}" })
+                    t.absorbedInto?.let { "absorbed into ${it.number}" }, t.queue?.let { "in ${it.name}" })
                 if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
                 TicketBadges(t)
             }
@@ -571,7 +588,7 @@ internal fun cameraUri(context: Context, ext: String): Uri {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boolean, myId: String?, open: (Sub) -> Unit,
-                 onBack: () -> Unit) {
+                 onBack: () -> Unit, myRoleId: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ticket by rememberCached<Ticket>("ticket:$id")
@@ -593,6 +610,8 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var info by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
     var tab by rememberSaveable(id) { mutableStateOf(0) }
+    var queueing by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf<StatusDef?>(null) }  // a status that asks for something first
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
 
@@ -640,6 +659,13 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     if (planning && t != null) TodoDialog(app, null, t, onDismiss = { planning = false }) { planning = false; reload++ }
 
     if (info && t != null) TicketInfoDialog(t, onDismiss = { info = false })
+    if (queueing && t != null) QueueDialog(t, myId, onDismiss = { queueing = false }) { body -> queueing = false; change(body) }
+    moving?.let { st ->
+        if (t != null) StatusChangeDialog(t, st, statusNeeds(st), onDismiss = { moving = null }) { note ->
+            moving = null
+            change(buildJsonObject { put("status", st.key); note?.let { put("note", it) } })
+        }
+    }
 
     Page(t?.number ?: "Ticket", onBack = onBack, actions = {
         if (t != null) {
@@ -654,11 +680,23 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                 }
                 DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
                     (MetaCache.meta?.statuses ?: emptyList<StatusDef>()).forEach { st ->
-                        DropdownMenuItem(text = { StatusPill(st.label, closed = st.closed, color = statusColor(st.key)) },
+                        // The team's workflow may not allow every status from here, or for everyone
+                        val blocked = statusBlocked(t, st, myRoleId)
+                        DropdownMenuItem(text = {
+                                Column {
+                                    StatusPill(st.label, closed = st.closed, color = statusColor(st.key))
+                                    blocked?.let { Text(it, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                }
+                            },
+                            enabled = blocked == null,
                             trailingIcon = if (t.status == st.key) { { Icon(Icons.Outlined.Check, "Current") } } else null,
                             onClick = {
                                 statusMenu = false
-                                if (st.key != t.status) change(buildJsonObject { put("status", st.key) })
+                                if (st.key != t.status) {
+                                    if (statusNeeds(st).isNotEmpty()) moving = st
+                                    else change(buildJsonObject { put("status", st.key) })
+                                }
                             })
                     }
                 }
@@ -680,6 +718,8 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                         if (t.absorbedInto == null) DropdownMenuItem(text = { Text("Merge into another ticket…") },
                             onClick = { menu = false; mergingInto = true })
                         DropdownMenuItem(text = { Text("Link a ticket…") }, onClick = { menu = false; linking = true })
+                        if (t.queue == null && !MetaCache.meta?.queues.isNullOrEmpty())
+                            DropdownMenuItem(text = { Text("Put in a queue…") }, onClick = { menu = false; queueing = true })
                     }
                     DropdownMenuItem(text = { Text("Summary") }, onClick = { menu = false; summary = true })
                     DropdownMenuItem(text = { Text("Add to my plan") }, onClick = { menu = false; planning = true })
@@ -705,9 +745,13 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
                 if (t.description.isNotBlank()) Text(t.description)
                 TicketBadges(t)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    t.queue?.let { q ->
+                        InfoChip(Icons.Outlined.MoveToInbox, "In ${q.name}", tint = hexColor(q.color),
+                            onClick = if (canEdit) { { queueing = true } } else null)
+                    }
                     t.site?.let { s -> InfoChip(Icons.Outlined.LocationOn, s.name) { open(Sub.Site(s.id)) } }
                     InfoChip(Icons.Outlined.PersonOutline, t.assignee?.name ?: "Not assigned",
-                        if (canEdit) { { sending = true } } else null)
+                        onClick = if (canEdit) { { sending = true } } else null)
                     if (time.allowed && time.entries.orEmpty().isNotEmpty())
                         InfoChip(Icons.Outlined.Timer, duration(time.minutes)) { time.showing = true }
                     if (parts.list.orEmpty().isNotEmpty())
@@ -790,11 +834,12 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
 
 /** A small rounded label with an icon on the ticket's header; tappable when there's more behind it. */
 @Composable
-private fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, onClick: (() -> Unit)? = null) {
+private fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, tint: Color? = null,
+                     onClick: (() -> Unit)? = null) {
     Surface(onClick = onClick ?: {}, enabled = onClick != null, color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.small) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(icon, null, Modifier.size(16.dp), tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant)
             Text(text, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
