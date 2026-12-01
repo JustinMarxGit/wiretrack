@@ -369,7 +369,7 @@ private fun eventText(e: TicketEvent): String {
 }
 
 /**
- * Notes and everything that happened, in time order, oldest first. Each line is "who · when" over what happened;
+ * Notes and everything that happened, newest first. Each line is "who · when" over what happened;
  * things one person did together share a line. Your own notes (any, for admins) have a pencil to change them.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -381,7 +381,7 @@ fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolea
                     val event: TicketEvent? = null)
     fun instant(iso: String) = runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull() ?: java.time.Instant.MAX
     val lines = (t.notesList.map { Line(instant(it.createdAt), it.createdAt, it.author, note = it) } +
-        t.history.map { Line(instant(it.createdAt), it.createdAt, it.actor, event = it) }).sortedBy { it.at }
+        t.history.map { Line(instant(it.createdAt), it.createdAt, it.actor, event = it) }).sortedByDescending { it.at }
     // Events by the same person within two minutes of each other go under one header
     val groups = mutableListOf<MutableList<Line>>()
     lines.forEach { l ->

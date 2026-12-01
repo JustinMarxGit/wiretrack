@@ -5,6 +5,13 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.8.1",
+        "title": "Newest notes first",
+        "items": [
+            "A ticket's notes and activity are shown newest at the top, oldest at the bottom.",
+        ],
+    },
+    {
         "version": "0.8.0",
         "title": "A tidier ticket, swipe through photos, category filters",
         "items": [
