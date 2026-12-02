@@ -86,15 +86,23 @@ def test_filters_and_search(client, boss):
     assert sites[0]["tickets_open"] == 1
 
 
-def test_people_without_view_all_only_see_their_own(client, boss):
+def test_people_without_view_all_see_their_own_and_unassigned(client, boss):
     client.post("/api/roles", headers=boss, json={"name": "Apprentice",
                                                   "permissions": ["tickets.view", "tickets.create", "tickets.edit"]})
     apprentice = make_user(client, boss, "appy", role="Apprentice")
+    boss_id = client.get("/api/me", headers=boss).json()["id"]
     mine = _ticket(client, apprentice, title="Mine")
-    theirs = _ticket(client, boss, title="Boss's")
-    assert [t["title"] for t in client.get("/api/tickets", headers=apprentice).json()] == ["Mine"]
+    theirs = _ticket(client, boss, title="Boss's", assignee_id=boss_id)
+    nobodys = _ticket(client, boss, title="Nobody's")
+    titles = {t["title"] for t in client.get("/api/tickets", headers=apprentice).json()}
+    assert titles == {"Mine", "Nobody's"}  # unassigned tickets are always visible, so none slip through
     assert client.get(f"/api/tickets/{theirs['id']}", headers=apprentice).status_code == 404
     assert client.get(f"/api/tickets/{mine['id']}", headers=apprentice).status_code == 200
+    assert client.get(f"/api/tickets/{nobodys['id']}", headers=apprentice).status_code == 200
+    # Once someone takes it, it's theirs again
+    client.patch(f"/api/tickets/{nobodys['id']}", headers=boss, json={"assignee_id": boss_id})
+    assert client.get(f"/api/tickets/{nobodys['id']}", headers=apprentice).status_code == 404
+    assert {t["title"] for t in client.get("/api/tickets", headers=apprentice).json()} == {"Mine"}
 
 
 def test_assigning_needs_permission(client, boss):

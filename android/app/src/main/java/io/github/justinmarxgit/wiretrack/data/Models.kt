@@ -138,10 +138,18 @@ data class MetaWorkflow(val statuses: Map<String, StatusLimits> = emptyMap(), va
 data class StatusLimits(val roles: List<String> = emptyList(), val queues: List<String> = emptyList(),
                         val next: List<String> = emptyList(), val requires: List<String> = emptyList())
 
-/** When a ticket moves (from any or some statuses) to one status: what happens by itself */
+/**
+ * What happens by itself: when a ticket is set to a status (from any or some), when a new ticket is made, or when a
+ * ticket has waited in a status for some hours; only for tickets that fit the conditions.
+ */
 @Serializable
 data class WorkflowRule(val id: String? = null, val name: String = "", val on: Boolean = true,
-                        val from: List<String> = emptyList(), val to: String = "", val queue: String? = null,
+                        val `when`: String = "status", val hours: Double? = null,
+                        @SerialName("title_words") val titleWords: List<String> = emptyList(),
+                        val tags: List<String> = emptyList(), val priorities: List<String> = emptyList(),
+                        @SerialName("site_id") val siteId: String? = null, val status: String? = null,
+                        @SerialName("notify_assignee") val notifyAssignee: Boolean = false, val message: String = "",
+                        val from: List<String> = emptyList(), val to: String? = null, val queue: String? = null,
                         val assign: String = "keep", val priority: String? = null,
                         @SerialName("add_tags") val addTags: List<String> = emptyList(),
                         @SerialName("remove_tags") val removeTags: List<String> = emptyList(), val notify: Boolean = true)

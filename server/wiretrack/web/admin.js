@@ -484,6 +484,7 @@
     { id: "sign-in", label: "Sign-in", show: () => perms.has("sso.manage") || perms.has("settings.manage"),
       render: pageSignIn },
     { id: "audit", label: "Audit log", show: () => perms.has("audit.view"), render: pageAudit },
+    { id: "workflow", label: "Workflow", show: () => perms.has("settings.manage"), render: pageWorkflow },
     { id: "server", label: "Server", show: () => perms.has("settings.manage"), render: pageServer },
     { id: "account", label: "My account", show: () => true, render: pageAccount },
   ];
@@ -1005,6 +1006,7 @@
     const groupsClaim = h("input", { type: "text", maxlength: "200", spellcheck: "false",
       value: p ? p.groups_claim : "" });
     const linkEmail = h("input", { type: "checkbox", checked: p ? p.link_by_email : true });
+    const trustEmail = h("input", { type: "checkbox", checked: p ? !!p.trust_email : false });
     const enabled = h("input", { type: "checkbox", checked: p ? p.enabled : true });
     const mapRows = h("div", {});
 
@@ -1059,6 +1061,8 @@
           onclick: () => addMapRow() })]
           : h("p", { class: "muted small", text: "Mapping groups to roles needs the permission to manage people." })),
       check("Link existing accounts by email", linkEmail, "Only when the identity provider says the email is verified."),
+      check("Trust email addresses from this provider", trustEmail, "Counts its email addresses as verified even " +
+        "when it doesn't say so (NetBird's built-in sign-in doesn't). Only if people can't change their own address there."),
       check("Turned on", enabled),
       err,
       h("div", { class: "actions end" },
@@ -1082,7 +1086,8 @@
         name: name.value, preset: preset.value, issuer: issuer.value, client_id: clientId.value,
         client_secret: dropSecret.checked ? "" : secret.value || (p ? null : ""),
         scopes: scopes.value.trim() || null, admission: admission.value,
-        groups_claim: groupsClaim.value.trim() || null, link_by_email: linkEmail.checked, enabled: enabled.checked,
+        groups_claim: groupsClaim.value.trim() || null, link_by_email: linkEmail.checked,
+        trust_email: trustEmail.checked, enabled: enabled.checked,
       };
       // Without the roles list the mapping can't be shown, so the saved one is sent back untouched
       body.group_roles = roles ? groupRoles : (p ? p.group_roles : {});
@@ -1205,6 +1210,243 @@
         e.target_type ? h("span", { class: "sub", text: `${humanize(e.target_type)} ${e.target_id || ""}` }) : null,
         keys.length ? h("pre", { class: "details", text: keys.map((k) => `${k}: ${typeof details[k] === "object"
           ? JSON.stringify(details[k]) : details[k]}`).join("\n") }) : null)));
+  }
+
+  // Workflow: team queues, rules that move tickets, limits per status ----------------------------------
+
+  const NEEDS = [["note", "A note written then"], ["photo", "A photo"], ["time", "Time logged"], ["part", "A part"],
+    ["assignee", "Someone assigned"], ["site", "A site"]];
+  const PRIORITY = [["low", "Low"], ["normal", "Normal"], ["high", "High"], ["urgent", "Urgent"]];
+
+  /** Checkboxes for picking several; values() gives the ticked ones. */
+  function pickMany(options, chosen) {
+    const boxes = options.map(([v, label]) => {
+      const input = h("input", { type: "checkbox", value: v, checked: chosen.includes(v) });
+      return { v, el: h("label", { class: "pick" }, input, h("span", { text: label })), input };
+    });
+    return { el: h("div", { class: "pick-grid" }, boxes.map((b) => b.el)),
+      values: () => boxes.filter((b) => b.input.checked).map((b) => b.v) };
+  }
+
+  function words(text) {
+    return text.split(/[\s,]+/).map((w) => w.trim().replace(/^#/, "")).filter(Boolean);
+  }
+
+  async function pageWorkflow(main) {
+    const [wfr, meta, queues, people, sites] = await Promise.all([
+      api("GET", "/api/settings/workflow"), api("GET", "/api/meta"), api("GET", "/api/queues"),
+      api("GET", "/api/people"), api("GET", "/api/sites").catch(() => []),
+    ]);
+    const wf = wfr.workflow;
+    const statuses = meta.statuses;
+    const label = (k) => (statuses.find((st) => st.key === k) || {}).label || k;
+    const save = async (next) => {
+      await api("PUT", "/api/settings/workflow", next);
+      toast("Workflow saved.");
+      reload();
+    };
+    const qName = (id) => (queues.find((q) => q.id === id) || {}).name || "a queue";
+    const pName = (id) => (people.find((x) => x.id === id) || {}).name || "someone";
+
+    const ruleWhen = (r) => r.when === "created" ? "When a new ticket comes in"
+      : r.when === "waiting" ? `When a ticket has been ${label(r.to)} for ${r.hours % 24 === 0 ? `${r.hours / 24} day(s)` : `${r.hours} hour(s)`}`
+        : `When a ticket is set to ${label(r.to)}` + (r.from && r.from.length ? ` from ${r.from.map(label).join(" or ")}` : "");
+    const ruleDoes = (r) => {
+      const out = [];
+      if (r.title_words && r.title_words.length) out.push(`if the title has ${r.title_words.map((w) => `"${w}"`).join(" or ")}`);
+      if (r.tags && r.tags.length) out.push(`if tagged ${r.tags.map((t) => `#${t}`).join(" or ")}`);
+      if (r.priorities && r.priorities.length) out.push(`if ${r.priorities.join(" or ")} priority`);
+      if (r.status) out.push(`set it to ${label(r.status)}`);
+      if (r.queue === "none") out.push("take it out of its queue");
+      else if (r.queue) out.push(`put it in ${qName(r.queue)}`);
+      if (r.assign === "clear") out.push("unassign it");
+      else if (r.assign === "creator") out.push("assign it to who opened it");
+      else if (r.assign && r.assign !== "keep") out.push(`assign it to ${pName(r.assign)}`);
+      if (r.priority) out.push(`priority ${r.priority}`);
+      if (r.add_tags && r.add_tags.length) out.push(`tag ${r.add_tags.map((t) => `#${t}`).join(" ")}`);
+      if (r.notify_assignee) out.push("tell whoever has it");
+      return out.join(", ") || "does nothing yet";
+    };
+
+    const queueBox = h("section", { class: "block" },
+      h("div", { class: "page-head" }, h("h2", { text: "Queues" }),
+        h("button", { class: "btn primary", type: "button", text: "Add queue", onclick: () => queueDialog(null) })),
+      h("p", { class: "muted small", text: "Where tickets wait for a team, like Accounts to invoice and close. " +
+        "Members see the tickets in it, are told when one arrives, and can take it." }),
+      queues.length ? h("ul", { class: "list" }, queues.map((q) => h("li", {}, h("button", {
+        class: "row", type: "button", onclick: () => queueDialog(q) },
+      h("span", { class: "swatch", "data-color": q.color }),
+      h("span", { class: "grow" }, h("span", { class: "title", text: q.name }),
+        h("span", { class: "sub", text: q.members.map((m) => m.name).join(", ") || "Nobody in it yet" })),
+      h("span", { class: "badge", text: `${q.waiting} waiting` }),
+      h("span", { class: "chev", "aria-hidden": "true", text: "›" })))))
+        : h("div", { class: "card empty", text: "No queues yet." }));
+
+    const rulesBox = h("section", { class: "block" },
+      h("div", { class: "page-head" }, h("h2", { text: "Rules" }),
+        h("button", { class: "btn primary", type: "button", text: "Add rule", onclick: () => ruleDialog(-1) })),
+      h("p", { class: "muted small", text: "These happen by themselves: when a ticket is set to a status, when a new " +
+        "ticket comes in, or when one has waited too long in a status." }),
+      wf.rules.length ? h("ul", { class: "list" }, wf.rules.map((r, i) => h("li", {}, h("button", {
+        class: "row", type: "button", onclick: () => ruleDialog(i) },
+      h("span", { class: "grow" }, h("span", { class: "title", text: r.name }),
+        h("span", { class: "sub", text: `${ruleWhen(r)}: ${ruleDoes(r)}` })),
+      h("span", { class: r.on ? "badge ok" : "badge", text: r.on ? "On" : "Off" }),
+      h("span", { class: "chev", "aria-hidden": "true", text: "›" })))))
+        : h("div", { class: "card empty", text: "No rules yet." }));
+
+    const limitsBox = h("section", { class: "block" }, h("h2", { text: "Limits per status" }),
+      h("p", { class: "muted small", text: "Who can set each status, which statuses can come after it, and what a " +
+        "ticket needs first. Nothing picked means no limit." }),
+      h("ul", { class: "list" }, statuses.map((st) => {
+        const lim = wf.statuses[st.key] || {};
+        const bits = [];
+        const who = [...(lim.roles || []).map((id) => (wfr.roles.find((r) => r.id === id) || {}).name),
+          ...(lim.queues || []).map(qName)].filter(Boolean);
+        if (who.length) bits.push(`Only ${who.join(" or ")}`);
+        if (lim.next && lim.next.length) bits.push(`Then: ${lim.next.map(label).join(", ")}`);
+        if (lim.requires && lim.requires.length) bits.push(`Needs ${lim.requires.map((n) => (NEEDS.find((x) => x[0] === n) || [n, n])[1].toLowerCase()).join(", ")}`);
+        return h("li", {}, h("button", { class: "row", type: "button", onclick: () => limitsDialog(st) },
+          h("span", { class: "grow" }, h("span", { class: "title", text: st.label }),
+            h("span", { class: "sub", text: bits.join(" · ") || "Anyone, any time" })),
+          h("span", { class: "chev", "aria-hidden": "true", text: "›" })));
+      })));
+
+    const bypass = h("input", { type: "checkbox", checked: wf.admins_bypass });
+    bypass.addEventListener("change", () => save({ ...wf, admins_bypass: bypass.checked }).catch((e) => showError(e)));
+    const bypassBox = h("section", { class: "block" },
+      check("Admins can always move tickets", bypass, "Admins go past the limits, to fix mistakes. Rules still run."));
+
+    clear(main, pageHead("Workflow"), queueBox, rulesBox, limitsBox, bypassBox);
+    main.querySelectorAll(".swatch").forEach((el) => { el.style.background = el.dataset.color; });
+
+    function queueDialog(q) {
+      const err = formError();
+      const name = h("input", { type: "text", required: true, maxlength: "60", value: q ? q.name : "" });
+      const about = h("input", { type: "text", maxlength: "500", value: q ? q.description : "" });
+      const color = h("input", { type: "color", value: q ? q.color.toLowerCase() : "#1565c0" });
+      const members = pickMany(people.map((x) => [x.id, x.name]), q ? q.members.map((m) => m.id) : []);
+      const d = openDialog(q ? q.name : "Add queue", onSubmit(h("form", {},
+        field("Name", name, "e.g. Accounts, Office, Stores"),
+        field("What it's for (optional)", about),
+        field("Colour", color),
+        h("div", { class: "field" }, h("span", { class: "field-label", text: "Who's in it" }), members.el),
+        err,
+        h("div", { class: "actions end" },
+          q ? h("button", { class: "btn danger", type: "button", text: "Delete", onclick: (ev) => act(ev.currentTarget, async () => {
+            if (!await confirmAsk("Delete queue?", `The ${q.waiting} ticket(s) in it leave it, and rules stop naming it.`,
+              "Delete", { danger: true })) return;
+            await api("DELETE", `/api/queues/${q.id}`);
+            d.close(); toast("Queue deleted."); reload();
+          }) }) : null,
+          h("button", { class: "btn text", type: "button", text: "Cancel", onclick: () => d.close() }),
+          h("button", { class: "btn primary", type: "submit", text: q ? "Save" : "Add" }))), err, async () => {
+        const body = { name: name.value.trim(), description: about.value.trim(), color: color.value,
+          members: members.values() };
+        if (q) await api("PUT", `/api/queues/${q.id}`, body); else await api("POST", "/api/queues", body);
+        d.close(); toast(q ? "Queue saved." : "Queue added."); reload();
+      }));
+    }
+
+    function ruleDialog(i) {
+      const r = i >= 0 ? wf.rules[i] : { name: "", on: true, when: "status", from: [], to: statuses.find((st) => st.closed)?.key,
+        queue: null, assign: "keep", notify: true, add_tags: [], remove_tags: [], title_words: [], tags: [], priorities: [] };
+      const err = formError();
+      const statusOpts = statuses.map((st) => [st.key, st.label]);
+      const name = h("input", { type: "text", required: true, maxlength: "80", value: r.name });
+      const on = h("input", { type: "checkbox", checked: r.on !== false });
+      const when = selectEl([["status", "It's set to a status"], ["created", "A new ticket comes in"],
+        ["waiting", "It waits too long in a status"]], r.when || "status");
+      const to = selectEl(statusOpts, r.to || statusOpts[0][0]);
+      const from = pickMany(statusOpts, r.from || []);
+      const hours = h("input", { type: "number", min: "1", max: "8760", value: r.hours || 72 });
+      const titleWords = h("input", { type: "text", value: (r.title_words || []).join(", "), placeholder: "invoice, quote" });
+      const hasTags = h("input", { type: "text", value: (r.tags || []).map((t) => `#${t}`).join(" "), placeholder: "#solar" });
+      const prios = pickMany(PRIORITY, r.priorities || []);
+      const site = selectEl([["", "Any site"], ...sites.map((x) => [x.id, x.name])], r.site_id || "");
+      const setStatus = selectEl([["", "Leave it"], ...statusOpts], r.status || "");
+      const queue = selectEl([["", "Leave it"], ...queues.map((q) => [q.id, q.name]), ["none", "Out of its queue"]], r.queue || "");
+      const notify = h("input", { type: "checkbox", checked: r.notify !== false });
+      const assign = selectEl([["keep", "Leave it"], ["clear", "Nobody (the queue picks)"], ["creator", "Who opened it"],
+        ...people.map((x) => [x.id, x.name])], r.assign || "keep");
+      const priority = selectEl([["", "Leave it"], ...PRIORITY], r.priority || "");
+      const addTags = h("input", { type: "text", value: (r.add_tags || []).map((t) => `#${t}`).join(" ") });
+      const removeTags = h("input", { type: "text", value: (r.remove_tags || []).map((t) => `#${t}`).join(" ") });
+      const notifyAssignee = h("input", { type: "checkbox", checked: !!r.notify_assignee });
+      const message = h("input", { type: "text", maxlength: "300", value: r.message || "" });
+      const toField = field("Status", to);
+      const fromField = h("div", { class: "field" }, h("span", { class: "field-label", text: "Coming from (none ticked: any)" }), from.el);
+      const hoursField = field("For how many hours", hours, "72 hours is 3 days.");
+      const statusField = field("Set the status to", setStatus);
+      const sync = () => {
+        toField.hidden = when.value === "created";
+        fromField.hidden = when.value !== "status";
+        hoursField.hidden = when.value !== "waiting";
+        statusField.hidden = when.value === "status";
+      };
+      when.addEventListener("change", sync);
+      sync();
+      const d = openDialog(i >= 0 ? r.name : "Add rule", onSubmit(h("form", {},
+        field("Name", name, "e.g. Invoice finished jobs"),
+        check("Turned on", on),
+        field("When", when), toField, fromField, hoursField,
+        h("h3", { text: "Only for tickets that (optional)" }),
+        field("Have one of these words in the title", titleWords),
+        field("Have one of these tags", hasTags),
+        h("div", { class: "field" }, h("span", { class: "field-label", text: "Priority" }), prios.el),
+        field("At", site),
+        h("h3", { text: "Then" }),
+        statusField,
+        field("Queue", queue), check("Tell the queue's members", notify),
+        field("Assign it to", assign), field("Priority", priority),
+        field("Add tags", addTags), field("Remove tags", removeTags),
+        check("Tell whoever has the ticket", notifyAssignee), field("Message (optional)", message),
+        err,
+        h("div", { class: "actions end" },
+          i >= 0 ? h("button", { class: "btn danger", type: "button", text: "Delete", onclick: (ev) => act(ev.currentTarget, async () => {
+            if (!await confirmAsk("Delete rule?", `"${r.name}" stops running.`, "Delete", { danger: true })) return;
+            d.close();
+            await save({ ...wf, rules: wf.rules.filter((_, j) => j !== i) });
+          }) }) : null,
+          h("button", { class: "btn text", type: "button", text: "Cancel", onclick: () => d.close() }),
+          h("button", { class: "btn primary", type: "submit", text: i >= 0 ? "Save" : "Add" }))), err, async () => {
+        const w = when.value;
+        const rule = { id: r.id, name: name.value.trim(), on: on.checked, when: w,
+          from: w === "status" ? from.values().filter((k) => k !== to.value) : [],
+          to: w === "created" ? null : to.value, hours: w === "waiting" ? Number(hours.value) : null,
+          title_words: titleWords.value.split(",").map((x) => x.trim()).filter(Boolean), tags: words(hasTags.value),
+          priorities: prios.values(), site_id: site.value || null, status: w === "status" ? null : (setStatus.value || null),
+          queue: queue.value || null, notify: notify.checked, assign: assign.value, priority: priority.value || null,
+          add_tags: words(addTags.value), remove_tags: words(removeTags.value), notify_assignee: notifyAssignee.checked,
+          message: message.value.trim() };
+        const rules = i >= 0 ? wf.rules.map((x, j) => (j === i ? rule : x)) : [...wf.rules, rule];
+        await api("PUT", "/api/settings/workflow", { ...wf, rules });
+        d.close(); toast("Rule saved."); reload();
+      }));
+    }
+
+    function limitsDialog(st) {
+      const lim = wf.statuses[st.key] || {};
+      const err = formError();
+      const roles = pickMany(wfr.roles.map((r) => [r.id, r.name]), lim.roles || []);
+      const qs = pickMany(queues.map((q) => [q.id, q.name]), lim.queues || []);
+      const next = pickMany(statuses.filter((x) => x.key !== st.key).map((x) => [x.key, x.label]), lim.next || []);
+      const needs = pickMany(NEEDS, lim.requires || []);
+      const d = openDialog(st.label, onSubmit(h("form", {},
+        h("div", { class: "field" }, h("span", { class: "field-label", text: `Who can set a ticket to ${st.label}` }),
+          h("span", { class: "hint", text: "Roles" }), roles.el, h("span", { class: "hint", text: "Queues" }), qs.el),
+        h("div", { class: "field" }, h("span", { class: "field-label", text: `From ${st.label}, a ticket can go to` }), next.el),
+        h("div", { class: "field" }, h("span", { class: "field-label", text: `Before ${st.label}, the ticket needs` }), needs.el),
+        err,
+        h("div", { class: "actions end" },
+          h("button", { class: "btn text", type: "button", text: "Cancel", onclick: () => d.close() }),
+          h("button", { class: "btn primary", type: "submit", text: "Save" }))), err, async () => {
+        const statusesNext = { ...wf.statuses, [st.key]: { roles: roles.values(), queues: qs.values(),
+          next: next.values(), requires: needs.values() } };
+        await api("PUT", "/api/settings/workflow", { ...wf, statuses: statusesNext });
+        d.close(); toast("Limits saved."); reload();
+      }));
+    }
   }
 
   // Server: version, updates, storage, backups, ticket statuses, job reports ------------------------

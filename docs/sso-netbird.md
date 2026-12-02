@@ -29,6 +29,20 @@ In NetBird's Zitadel console (or the identity provider you use with NetBird):
 6. Turn on **Refresh Token** for the application, so WireTrack can check every few minutes that the
    person still has access.
 
+### NetBird's built-in identity provider
+
+Newer NetBird releases can sign people in without Zitadel, using an identity provider built into
+NetBird (based on Dex). WireTrack works with it too:
+
+1. Add an OAuth client for WireTrack in NetBird's identity provider settings, with the redirect URI
+   above. It can be a **public** client (PKCE, no secret).
+2. In WireTrack, add **groups** to the scopes if you want to let people in by group (that provider
+   only sends groups when asked).
+3. That provider may not say whether an email is verified. Without that, WireTrack won't link an
+   existing account by email. If people can't change their own email address there, tick
+   **Trust email addresses from this provider** in WireTrack. Otherwise link accounts by hand
+   (**Users → the person → Link sign-in**) or use access requests.
+
 ## 3. Add the provider in WireTrack
 
 As an admin: **Settings → Sign-in → Add provider → NetBird**
@@ -54,3 +68,23 @@ If you get locked out anyway, on the WireTrack server console run:
 ```bash
 wiretrack password-login on
 ```
+
+## Troubleshooting
+
+- **"Single sign-on only works from https://…"** in the web admin: open the admin page at the
+  public address (`WIRETRACK_BASE_URL`). If you also use it at another address, such as a NetBird
+  peer address, add it to `/etc/wiretrack/wiretrack.env`, then restart WireTrack:
+
+  ```
+  WIRETRACK_EXTRA_ORIGINS=https://wiretrack.netbird.example
+  ```
+
+  The phone app isn't affected by this; it always works.
+- **"There's no WireTrack account for this sign-in"**: the person isn't linked yet. Check their email
+  matches, see the email note under *NetBird's built-in identity provider* above, or link them by hand.
+- **"Your account isn't in a group that's allowed"**: with Zitadel, check **Assert Roles on
+  Authentication**. With the built-in provider, check the **groups** scope. The group names must
+  match the ones mapped in WireTrack exactly.
+- **Test connection fails:** the issuer must match exactly what
+  `<issuer>/.well-known/openid-configuration` reports (WireTrack doesn't follow redirects), and it
+  must be `https://`.

@@ -149,6 +149,9 @@ class OidcProvider(Base):
     groups_claim: Mapped[str] = mapped_column(String(200), default="groups", nullable=False)
     group_roles: Mapped[dict] = mapped_column(nullable=False, default=dict)  # {"idp-group": "<role uuid>"}
     link_by_email: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Treat its email addresses as checked even without email_verified (some, like NetBird's built-in one, don't
+    # send it). Only for a provider where people can't choose their own address.
+    trust_email: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = _now()
 

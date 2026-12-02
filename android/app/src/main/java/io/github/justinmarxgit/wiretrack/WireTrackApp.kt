@@ -46,6 +46,7 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
             tracker.signedOut()
             alerts.signedOut()
             planAlarms.signedOut()
+            uploads.clear()
             io.github.justinmarxgit.wiretrack.data.Drafts.clearAll()
             io.github.justinmarxgit.wiretrack.ui.ScreenCache.clear()
         }
@@ -60,6 +61,8 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
         offline.watchNetwork()
         looks.onPlanChanged = { planAlarms.schedule() }
         tracker.resume()
+        // Photos and videos still waiting from last time carry on
+        if (session.state.value.signedIn) uploads.items
     }
 
     // Thumbnails and photos load through the API client, so they carry the sign-in token

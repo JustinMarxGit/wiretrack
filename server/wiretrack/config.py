@@ -30,4 +30,6 @@ BACKUP_DIR = _path("WIRETRACK_BACKUP_DIR", "/var/lib/wiretrack/backups")
 
 # Public address people use, e.g. https://wiretrack.example.com. OIDC callbacks are built from it.
 BASE_URL = os.environ.get("WIRETRACK_BASE_URL", "http://localhost:8000").rstrip("/")
+# Other addresses the web admin may be opened at and still sign in with SSO (e.g. a NetBird address), comma separated
+EXTRA_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("WIRETRACK_EXTRA_ORIGINS", "").split(",") if o.strip()]
 TIMEZONE = os.environ.get("WIRETRACK_TZ", os.environ.get("TZ", "UTC"))

@@ -275,3 +275,10 @@ input[type="color"] {
   flex: none; width: 48px; height: 48px; padding: 4px; cursor: pointer;
   background: var(--bg); border: 1px solid var(--outline); border-radius: 10px;
 }
+
+/* Workflow: tick several, colour swatches */
+.pick-grid { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.pick { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.pick input { width: 20px; height: 20px; accent-color: var(--primary); }
+.swatch { flex: none; width: 14px; height: 14px; border-radius: 50%; margin-right: 12px; }
+dialog h3 { font-size: 15px; margin: 18px 0 8px; }

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -27,7 +29,10 @@ import java.util.UUID
  * Photos and videos waiting to reach the server. They run in the app's own scope, so leaving a
  * screen doesn't stop them, one at a time so a weak signal isn't split between files. Photos are
  * shrunk on the phone first (long side 2560 px), which makes uploads on site much faster.
- * (The offline milestone moves this queue to disk so it survives the app being closed.)
+ *
+ * The queue is kept on disk: each picked file is copied into the app's own storage straight away (a gallery pick
+ * can't be read again once the app is closed), and the list is saved. If Android closes the app, UploadWorker
+ * finishes them in the background; opening the app again carries on too.
  */
 class Uploads(private val context: Context, private val api: Api) {
     data class Item(
@@ -41,16 +46,38 @@ class Uploads(private val context: Context, private val api: Api) {
         val progress: Float = 0f,
         val error: String? = null,
         val done: Boolean = false,
+        /** The copy in the app's own storage (null while it's being made) */
+        val src: String? = null,
+        val mime: String? = null,
     )
+
+    @Serializable
+    private data class Saved(val id: String, val owner: String, val target: String, val src: String, val video: Boolean,
+                             val mime: String? = null, val error: String? = null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
+    private val dir = File(context.filesDir, "uploads").apply { mkdirs() }
+    private val saved = File(dir, "queue.json")
+    private val json = Json { ignoreUnknownKeys = true }
     private val _items = MutableStateFlow<List<Item>>(emptyList())
     val items: StateFlow<List<Item>> = _items.asStateFlow()
 
     /** Bumped when an upload finishes, so open ticket screens reload. */
     private val _finished = MutableStateFlow(0)
     val finished: StateFlow<Int> = _finished.asStateFlow()
+
+    init {
+        // What was still waiting when the app was last closed
+        val restored = runCatching { json.decodeFromString<List<Saved>>(saved.readText()) }.getOrDefault(emptyList())
+            .filter { File(it.src).exists() }
+            .map { Item(it.id, it.owner, it.target, Uri.fromFile(File(it.src)), it.video, error = it.error, src = it.src, mime = it.mime) }
+        if (restored.isNotEmpty()) {
+            _items.value = restored
+            restored.forEach { run(it) }
+            UploadWorker.start(context)
+        }
+    }
 
     fun add(ticketId: String, uri: Uri, video: Boolean) = add(ticketId, "/api/tickets/$ticketId/media", uri, video)
 
@@ -59,11 +86,25 @@ class Uploads(private val context: Context, private val api: Api) {
     private fun add(ownerId: String, target: String, uri: Uri, video: Boolean) {
         val item = Item(UUID.randomUUID().toString(), ownerId, target, uri, video)
         _items.update { it + item }
-        run(item)
+        scope.launch {
+            // Copied now, while the app may still read it
+            try {
+                val mime = context.contentResolver.getType(uri)
+                val src = File(dir, "${item.id}.src")
+                copy(uri, src)
+                set(item.id) { it.copy(uri = Uri.fromFile(src), src = src.path, mime = mime) }
+                save()
+                UploadWorker.start(context)
+                _items.value.firstOrNull { it.id == item.id }?.let { run(it) }
+            } catch (e: Exception) {
+                set(item.id) { it.copy(error = e.friendly()) }
+            }
+        }
     }
 
     fun retry(id: String) {
         val item = _items.value.firstOrNull { it.id == id } ?: return
+        if (item.src == null) return  // still being copied, or the copy failed: nothing to send
         set(id) { it.copy(error = null, progress = 0f) }
         run(item)
     }
@@ -71,13 +112,40 @@ class Uploads(private val context: Context, private val api: Api) {
     /** Back online: everything that failed goes again. */
     fun retryFailed() = _items.value.filter { it.error != null }.forEach { retry(it.id) }
 
-    fun dismiss(id: String) = _items.update { list -> list.filterNot { it.id == id } }
+    fun dismiss(id: String) {
+        _items.value.firstOrNull { it.id == id }?.src?.let { File(it).delete() }
+        _items.update { list -> list.filterNot { it.id == id } }
+        save()
+    }
+
+    /** Waits until nothing is uploading; true if everything went (nothing left with an error). */
+    suspend fun drain(): Boolean {
+        while (_items.value.any { it.error == null && !it.done }) kotlinx.coroutines.delay(1000)
+        return _items.value.isEmpty()
+    }
+
+    /** Signed out: the queue and its copies go. */
+    fun clear() {
+        _items.value = emptyList()
+        dir.listFiles()?.forEach { it.delete() }
+        UploadWorker.stop(context)
+    }
+
+    private fun save() {
+        val list = _items.value.mapNotNull { i -> i.src?.let { Saved(i.id, i.ticketId, i.target, it, i.video, i.mime, i.error) } }
+        runCatching {
+            val tmp = File(dir, "queue.json.tmp")
+            tmp.writeText(json.encodeToString(list))
+            tmp.renameTo(saved)
+        }
+    }
 
     private fun set(id: String, change: (Item) -> Item) =
         _items.update { list -> list.map { if (it.id == id) change(it) else it } }
 
     private fun run(item: Item) = scope.launch {
         lock.withLock {
+            if (_items.value.none { it.id == item.id }) return@withLock  // dismissed while waiting
             val work = File(context.cacheDir, "upload").apply { mkdirs() }
             val main = File(work, "${item.id}.${if (item.video) "mp4" else "jpg"}")
             val thumb = File(work, "${item.id}-thumb.jpg")
@@ -86,7 +154,7 @@ class Uploads(private val context: Context, private val api: Api) {
                 val type: String
                 if (item.video) {
                     copy(item.uri, main)
-                    type = context.contentResolver.getType(item.uri) ?: "video/mp4"
+                    type = item.mime ?: "video/mp4"
                     videoDetails(main, thumb, fields)
                 } else {
                     shrinkPhoto(item.uri, main, thumb, fields)
@@ -98,8 +166,11 @@ class Uploads(private val context: Context, private val api: Api) {
                 set(item.id) { it.copy(done = true, progress = 1f) }
                 _finished.update { it + 1 }
                 _items.update { list -> list.filterNot { it.id == item.id } }
+                item.src?.let { File(it).delete() }
+                save()
             } catch (e: Exception) {
                 set(item.id) { it.copy(error = e.friendly()) }
+                save()
             } finally {
                 main.delete()
                 thumb.delete()
@@ -185,5 +256,32 @@ class Uploads(private val context: Context, private val api: Api) {
         const val TALL_PIXELS = 12_000_000.0
         const val TALL_SIDE = 16_000
         const val THUMB_SIDE = 480
+    }
+}
+
+/**
+ * Finishes uploads when the app isn't open (or was closed by Android). It waits for a connection, sends what's in
+ * the queue, and tries again later if something couldn't go.
+ */
+class UploadWorker(context: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as io.github.justinmarxgit.wiretrack.WireTrackApp
+        if (!app.session.state.value.signedIn) return Result.success()
+        app.uploads.retryFailed()
+        return if (app.uploads.drain()) Result.success() else Result.retry()
+    }
+
+    companion object {
+        fun start(context: Context) {
+            val request = androidx.work.OneTimeWorkRequestBuilder<UploadWorker>()
+                .setConstraints(androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 1, java.util.concurrent.TimeUnit.MINUTES)
+                .build()
+            androidx.work.WorkManager.getInstance(context)
+                .enqueueUniqueWork("uploads", androidx.work.ExistingWorkPolicy.KEEP, request)
+        }
+
+        fun stop(context: Context) = androidx.work.WorkManager.getInstance(context).cancelUniqueWork("uploads")
     }
 }

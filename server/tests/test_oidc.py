@@ -252,3 +252,41 @@ def test_technician_cannot_manage_sso(client, boss, idp):
     tech = make_user(client, boss, "sam")
     assert client.post("/api/sso/providers", headers=tech, json={
         "name": "X", "issuer": "https://idp.example.com", "client_id": "x"}).status_code == 403
+
+
+def test_netbird_builtin_idp_without_email_verified(client, boss, idp):
+    """NetBird's built-in sign-in (Dex) sends no email_verified and a plain groups claim."""
+    client.post("/api/users", headers=boss, json={"username": "alice", "email": "alice@example.com", "sso_only": True,
+                                                  "role_id": role_id(client, boss, "Technician")})
+    dex = {k: v for k, v in ALICE.items() if k != "email_verified"} | {"groups": ["netbird-users"]}
+    pid = add_provider(client, boss)
+    q, _ = sso(client, idp, pid, dex)
+    assert q["wt_error"] == "no_account"  # not trusted by default
+    r = client.put(f"/api/sso/providers/{pid}", headers=boss, json={
+        "name": "NetBird", "preset": "netbird", "issuer": "https://idp.example.com", "client_id": "wiretrack",
+        "trust_email": True})
+    assert r.status_code == 200 and r.json()["trust_email"] is True
+    _, tokens = sso(client, idp, pid, dex)
+    assert client.get("/api/me", headers=bearer(tokens)).json()["username"] == "alice"
+    presets = client.get("/api/sso/presets", headers=boss).json()["presets"]
+    assert "Trust email addresses" in presets["netbird"]["help"]
+
+
+def test_netbird_zitadel_roles_and_audiences(client, boss, idp):
+    """NetBird's Zitadel: roles as groups, and the project id in aud alongside the client id (azp says which)."""
+    tech = role_id(client, boss, "Technician")
+    pid = add_provider(client, boss, admission="groups", group_roles={"wiretrack": tech})
+    claims = {**ALICE, "aud": ["wiretrack", "289123456789"], "azp": "wiretrack",
+              "urn:zitadel:iam:org:project:roles": {"wiretrack": {"289": "netbird.example.com"}}}
+    _, tokens = sso(client, idp, pid, claims)
+    assert client.get("/api/me", headers=bearer(tokens)).json()["role"]["name"] == "Technician"
+    q, _ = sso(client, idp, pid, {**claims, "azp": "someone-else"})
+    assert q["wt_error"] == "idp_error"
+
+
+def test_extra_web_addresses(monkeypatch):
+    from wiretrack import config
+    assert not oidc.allowed_redirect("https://wiretrack.netbird.cloud/auth/callback")
+    monkeypatch.setattr(config, "EXTRA_ORIGINS", ["https://wiretrack.netbird.cloud"])
+    assert oidc.allowed_redirect("https://wiretrack.netbird.cloud/auth/callback")
+    assert not oidc.allowed_redirect("https://wiretrack.netbird.cloud/elsewhere")

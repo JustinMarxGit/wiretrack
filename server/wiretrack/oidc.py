@@ -51,7 +51,11 @@ PRESETS = {
         "groups_claim": "auto",
         "help": "Use the issuer NetBird itself signs in with: NETBIRD_AUTH_AUTHORITY in setup.env, or "
                 "HttpConfig.AuthIssuer in management.json. In that identity provider (NetBird's Zitadel or its "
-                "built-in one), add a web application for WireTrack with the redirect URI shown below.",
+                "built-in one), add a web application for WireTrack with the redirect URI shown below (public "
+                "client with PKCE, no secret needed). With the built-in one, add \"groups\" to the scopes to "
+                "use groups, and tick \"Trust email addresses\" if it doesn't mark emails as verified. With "
+                "Zitadel, turn on \"Assert roles on authentication\" to use roles as groups. Full guide: "
+                "docs/sso-netbird.md.",
     },
     "zitadel": {"label": "Zitadel", "scopes": "openid profile email offline_access",
                 "groups_claim": "urn:zitadel:iam:org:project:roles",
@@ -273,6 +277,7 @@ def admit(s: Session, provider: OidcProvider, claims: dict) -> User:
     """Finds or creates the WireTrack account for this sign-in, or raises Denied."""
     sub = str(claims["sub"])
     email, verified = _email(claims)
+    verified = verified or bool(email and provider.trust_email)
     groups = extract_groups(claims, provider.groups_claim)
     link = s.scalar(select(IdentityLink).where(IdentityLink.provider_id == provider.id, IdentityLink.subject == sub))
     user = s.get(User, link.user_id) if link else None
@@ -343,7 +348,9 @@ def admit(s: Session, provider: OidcProvider, claims: dict) -> User:
 # The flow ------------------------------------------------------------------------------------
 
 def allowed_redirect(uri: str) -> bool:
-    return uri in (APP_REDIRECT, config.BASE_URL + "/auth/callback")
+    """The app, or the web admin at the server's address (or another address the admin listed, like a NetBird one)."""
+    return uri in (APP_REDIRECT, config.BASE_URL + "/auth/callback",
+                   *(origin + "/auth/callback" for origin in config.EXTRA_ORIGINS))
 
 
 def start(s: Session, provider: OidcProvider, *, redirect_uri: str, code_challenge: str, state: str,
@@ -351,7 +358,8 @@ def start(s: Session, provider: OidcProvider, *, redirect_uri: str, code_challen
     if not provider.enabled:
         raise ApiError(404, "not_found", "That sign-in option is turned off.")
     if not allowed_redirect(redirect_uri):
-        raise bad_request("Unknown redirect_uri.")
+        raise bad_request(f"Single sign-on only works from {config.BASE_URL} (open the admin page there), unless "
+                          "this address is added to WIRETRACK_EXTRA_ORIGINS.", "unknown_redirect")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", code_challenge or ""):
         raise bad_request("A PKCE code_challenge (S256) is required.")
     try:

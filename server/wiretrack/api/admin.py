@@ -394,6 +394,7 @@ def provider_json(p: OidcProvider) -> dict:
         "id": str(p.id), "name": p.name, "preset": p.preset, "issuer": p.issuer, "client_id": p.client_id,
         "has_client_secret": bool(p.client_secret), "scopes": p.scopes, "admission": p.admission,
         "groups_claim": p.groups_claim, "group_roles": p.group_roles, "link_by_email": p.link_by_email,
+        "trust_email": p.trust_email,
         "enabled": p.enabled, "redirect_uri": oidc.config.BASE_URL + oidc.CALLBACK_PATH,
     }
 
@@ -425,6 +426,7 @@ class ProviderBody(BaseModel):
     groups_claim: str | None = Field(default=None, max_length=200)
     group_roles: dict[str, uuid.UUID] = {}
     link_by_email: bool = True
+    trust_email: bool = False
     enabled: bool = True
 
 
@@ -452,7 +454,7 @@ def _apply_provider(s, c: Caller, p: OidcProvider, body: ProviderBody) -> None:
     p.admission = body.admission
     p.groups_claim = (body.groups_claim or preset["groups_claim"]).strip()
     p.group_roles = {g.strip(): str(r) for g, r in body.group_roles.items()}
-    p.link_by_email, p.enabled = body.link_by_email, body.enabled
+    p.link_by_email, p.trust_email, p.enabled = body.link_by_email, body.trust_email, body.enabled
 
 
 @router.get("/sso/providers")

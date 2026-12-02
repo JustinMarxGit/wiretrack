@@ -7,7 +7,7 @@ the app only uses them to hide buttons, it is never trusted to enforce them.
 PERMISSIONS: dict[str, dict[str, str]] = {
     "Tickets": {
         "tickets.view": "See tickets",
-        "tickets.view_all": "See tickets assigned to other people",
+        "tickets.view_all": "See tickets assigned to other people (unassigned tickets are always visible)",
         "tickets.create": "Create tickets",
         "tickets.edit": "Edit tickets and add notes, photos and videos",
         "tickets.assign": "Assign tickets to people",

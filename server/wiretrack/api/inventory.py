@@ -556,7 +556,7 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
         raise bad_request(f"There's only {item.quantity:g} {item.unit} here.")
     if body.action == "allocate":
         t = s.get(Ticket, body.ticket_id) if body.ticket_id else None
-        if t is None or not can_see(c, t):
+        if t is None or not can_see(c, t, s):
             raise not_found("That ticket")
         target = _split(s, item, body.quantity, c)
         target.status, target.ticket_id, target.stock_place_id = "allocated", t.id, None
@@ -571,7 +571,7 @@ def act(item_id: uuid.UUID, body: Action, c: Editor, request: Request, s: DB):
         if body.site_id and site is None:
             raise not_found("That site")
         t = s.get(Ticket, body.ticket_id) if body.ticket_id else None
-        if body.ticket_id and (t is None or not can_see(c, t)):
+        if body.ticket_id and (t is None or not can_see(c, t, s)):
             raise not_found("That ticket")
         target = _split(s, item, body.quantity, c)
         target.status, target.stock_place_id, target.installed_at = "installed", None, now()
@@ -716,7 +716,7 @@ def item_photo(item_id: uuid.UUID, c: Editor, s: DB, file: UploadFile = File(...
 @router.get("/tickets/{ticket_id}/parts")
 def ticket_parts(ticket_id: uuid.UUID, c: Viewer, s: DB):
     t = s.get(Ticket, ticket_id)
-    if t is None or not can_see(c, t):
+    if t is None or not can_see(c, t, s):
         raise not_found("That ticket")
     return _render(s, list(s.scalars(select(Item).where(Item.ticket_id == t.id).order_by(Item.name))))
 

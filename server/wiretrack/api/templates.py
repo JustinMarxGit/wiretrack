@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import activity, config
+from .. import activity, config, workflow
 from ..auth import now, requires
 from ..db import DB
 from ..errors import bad_request, not_found
@@ -199,6 +199,7 @@ def make_ticket(s: Session, r: RecurringTicket, on: date) -> Ticket:
     activity.follow(s, t.id, r.assignee_id, reason="assigned")
     if r.assignee_id:
         activity.notify(s, [r.assignee_id], "recurring", t, f"New: {activity.label(t)} (due {on:%d %b})", r.name)
+    workflow.created(s, t)
     r.last_ticket_id = t.id
     r.next_on = advance(on, r.every, r.unit)
     return t

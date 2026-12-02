@@ -366,6 +366,9 @@ private fun eventText(e: TicketEvent): String {
             else "logged ${d.str("minutes")?.toIntOrNull()?.let { duration(it) } ?: "time"} for ${d.str("who")}"
         "recurring" -> "made by the recurring ticket \"${d.str("name")}\""
         "queue" -> d.str("to")?.let { "put it in the $it queue" } ?: "took it out of its queue"
+        "rule" -> "noticed it had waited ${d.str("hours")?.toDoubleOrNull()?.let { h ->
+            if (h >= 24 && h % 24 == 0.0) "${(h / 24).toInt()} days" else "${h.toInt()} hours" } ?: "too long"}" +
+            (d.str("name")?.let { " (rule: $it)" } ?: "")
         else -> e.action.replace('_', ' ')
     }
 }

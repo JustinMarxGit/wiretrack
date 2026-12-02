@@ -5,6 +5,24 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.11.0",
+        "title": "No ticket left behind, uploads that finish, smarter rules",
+        "items": [
+            "A ticket nobody is assigned to is visible to everybody, so it can't slip through. Once someone has it, "
+            "it's theirs again.",
+            "Photos and videos finish uploading even if the app is closed or Android stops it: they're kept on the "
+            "phone and sent in the background when there's a connection.",
+            "Select PDF text across pages: hold on a word and drag on into the next page (it scrolls at the edge). "
+            "The handles now sit beside the words instead of on them, and move smoothly every time.",
+            "Workflow rules can start when a new ticket comes in, or when a ticket has waited in a status too long "
+            "(e.g. Waiting for parts for 3 days → tell Stores). Rules can be limited to titles with certain words, "
+            "tags, priorities or a site, and can set the status or tell whoever has the ticket.",
+            "Admins can set up queues and the workflow in the web admin too (Workflow).",
+            "Single sign-on with NetBird: a \"trust email addresses\" option for NetBird's built-in sign-in, "
+            "sign-in from extra web addresses, and a fuller guide (docs/sso-netbird.md).",
+        ],
+    },
+    {
         "version": "0.10.0",
         "title": "Queues and a workflow that fits your team",
         "items": [

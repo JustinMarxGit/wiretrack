@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import bootstrap, config, db, home, web
+from . import bootstrap, config, db, home, web, workflow
 from .api import (
     admin,
     auth_routes,
@@ -33,7 +33,8 @@ log = logging.getLogger("wiretrack")
 
 
 def _housekeeping(stop: threading.Event) -> None:
-    """Every 10 minutes: recurring tickets and due reminders; every hour: old sessions and records."""
+    """Every 10 minutes: recurring tickets, due reminders and workflow rules for tickets left waiting; every hour: old
+    sessions and records."""
     from .api.templates import run_due
     rounds = 0
     if stop.wait(60):  # let the server finish starting first
@@ -44,6 +45,11 @@ def _housekeeping(stop: threading.Event) -> None:
                 run_due(s)
         except Exception:
             log.exception("Recurring tickets and reminders failed")
+        try:
+            with db.session() as s:
+                workflow.run_waiting(s)
+        except Exception:
+            log.exception("Workflow rules for waiting tickets failed")
         if rounds % 6 == 0:
             try:
                 with db.session() as s:

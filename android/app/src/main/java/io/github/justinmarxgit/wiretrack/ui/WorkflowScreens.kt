@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -261,6 +262,7 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     var data by remember { mutableStateOf<WorkflowResponse?>(null) }
     var queues by remember { mutableStateOf<List<QueueRef>>(emptyList()) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
+    var sites by remember { mutableStateOf<List<io.github.justinmarxgit.wiretrack.data.Site>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var editingRule by remember { mutableStateOf<Int?>(null) }  // index, -1 for a new one
     var editingStatus by remember { mutableStateOf<StatusDef?>(null) }
@@ -268,6 +270,7 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
         try {
             MetaCache.refresh(app)
             data = app.api.workflow(); queues = MetaCache.meta?.queues.orEmpty(); people = People.get(app)
+            sites = runCatching { app.api.sites() }.getOrDefault(emptyList())
         } catch (e: Exception) { error = e.friendly() }
     }
     val statuses = MetaCache.meta?.statuses.orEmpty()
@@ -279,8 +282,8 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     val d = data
     if (d != null) {
         editingRule?.let { i ->
-            RuleDialog(d.workflow.rules.getOrNull(i) ?: WorkflowRule(to = statuses.firstOrNull { it.closed }?.key ?: ""),
-                statuses, queues, people, isNew = i < 0, onDismiss = { editingRule = null },
+            RuleDialog(d.workflow.rules.getOrNull(i) ?: WorkflowRule(to = statuses.firstOrNull { it.closed }?.key),
+                statuses, queues, people, sites, isNew = i < 0, onDismiss = { editingRule = null },
                 onDelete = { editingRule = null; save(d.workflow.copy(rules = d.workflow.rules.filterIndexed { j, _ -> j != i })) }) { r ->
                 editingRule = null
                 save(d.workflow.copy(rules = if (i < 0) d.workflow.rules + r else d.workflow.rules.mapIndexed { j, x -> if (j == i) r else x }))
@@ -305,8 +308,9 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
             Text("Rules", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             TextButton(onClick = { editingRule = -1 }) { Text("+ Add a rule") }
         }
-        Muted("When a ticket is set to a status, these happen by themselves, e.g. Done → put it in Accounts to invoice " +
-            "and close.")
+        Muted("These happen by themselves: when a ticket is set to a status (Done → put it in Accounts to invoice and " +
+            "close), when a new ticket comes in (\"invoice\" in the title → Office), or when one has waited too long " +
+            "(Waiting for parts for 3 days → tell Stores).")
         if (queues.isEmpty()) TextButton(onClick = { open(Sub.Queues) }) { Text("Make a queue first (More → Queues)") }
         if (d.workflow.rules.isEmpty()) Muted("No rules yet.")
         d.workflow.rules.forEachIndexed { i, r ->
@@ -317,12 +321,22 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
                         Text(r.name, style = MaterialTheme.typography.titleSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
                             itemVerticalAlignment = Alignment.CenterVertically) {
-                            Text("When", style = MaterialTheme.typography.bodyMedium)
-                            if (r.from.isNotEmpty()) {
-                                r.from.forEach { StatusPill(label(it), color = statusColor(it)) }
-                                Text("→", style = MaterialTheme.typography.bodyMedium)
+                            when (r.`when`) {
+                                "created" -> Text("When a new ticket comes in", style = MaterialTheme.typography.bodyMedium)
+                                "waiting" -> {
+                                    Text("When a ticket has been", style = MaterialTheme.typography.bodyMedium)
+                                    r.to?.let { StatusPill(label(it), color = statusColor(it)) }
+                                    Text("for ${hoursText(r.hours)}", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                else -> {
+                                    Text("When", style = MaterialTheme.typography.bodyMedium)
+                                    if (r.from.isNotEmpty()) {
+                                        r.from.forEach { StatusPill(label(it), color = statusColor(it)) }
+                                        Text("→", style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    r.to?.let { StatusPill(label(it), color = statusColor(it)) }
+                                }
                             }
-                            StatusPill(label(r.to), color = statusColor(r.to))
                         }
                         Muted(ruleSummary(r, queues, people))
                     }
@@ -358,7 +372,20 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     }
 }
 
+private fun hoursText(h: Double?): String {
+    val v = h ?: return "a while"
+    return if (v >= 24 && v % 24 == 0.0) "${(v / 24).toInt()} day${if (v == 24.0) "" else "s"}" else "${v.toInt()} hour${if (v == 1.0) "" else "s"}"
+}
+
 private fun ruleSummary(r: WorkflowRule, queues: List<QueueRef>, people: List<Person>): String = buildList {
+    val only = buildList {
+        if (r.titleWords.isNotEmpty()) add("title has " + r.titleWords.joinToString(" or ") { "\"$it\"" })
+        if (r.tags.isNotEmpty()) add("tagged " + r.tags.joinToString(" or ") { "#$it" })
+        if (r.priorities.isNotEmpty()) add(r.priorities.joinToString(" or ") + " priority")
+        if (r.siteId != null) add("at one site")
+    }
+    if (only.isNotEmpty()) add("if " + only.joinToString(", "))
+    r.status?.let { add("set it to ${MetaCache.label(it)}") }
     when (r.queue) {
         null, "" -> {}
         "none" -> add("take it out of its queue")
@@ -373,34 +400,84 @@ private fun ruleSummary(r: WorkflowRule, queues: List<QueueRef>, people: List<Pe
     r.priority?.let { add("priority $it") }
     if (r.addTags.isNotEmpty()) add("tag " + r.addTags.joinToString(" ") { "#$it" })
     if (r.removeTags.isNotEmpty()) add("untag " + r.removeTags.joinToString(" ") { "#$it" })
+    if (r.notifyAssignee) add("tell whoever has it")
 }.joinToString(", ").replaceFirstChar { it.uppercase() }.ifBlank { "Does nothing yet" }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RuleDialog(rule: WorkflowRule, statuses: List<StatusDef>, queues: List<QueueRef>, people: List<Person>, isNew: Boolean,
+private fun RuleDialog(rule: WorkflowRule, statuses: List<StatusDef>, queues: List<QueueRef>, people: List<Person>,
+                       sites: List<io.github.justinmarxgit.wiretrack.data.Site>, isNew: Boolean,
                        onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (WorkflowRule) -> Unit) {
     var r by remember { mutableStateOf(rule) }
     var addTags by remember { mutableStateOf(rule.addTags.joinToString(" ") { "#$it" }) }
     var removeTags by remember { mutableStateOf(rule.removeTags.joinToString(" ") { "#$it" }) }
+    var words by remember { mutableStateOf(rule.titleWords.joinToString(", ")) }
+    var hasTags by remember { mutableStateOf(rule.tags.joinToString(" ") { "#$it" }) }
+    var hours by remember { mutableStateOf(rule.hours?.let { if (it % 24 == 0.0) (it / 24).toInt().toString() else it.toInt().toString() } ?: "3") }
+    var inDays by remember { mutableStateOf(rule.hours?.let { it % 24 == 0.0 } ?: true) }
     fun tags(s: String) = s.split(' ', ',').map { it.trim().trimStart('#') }.filter { it.isNotBlank() }
     AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(if (isNew) "New rule" else "Edit rule") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Field(r.name, { r = r.copy(name = it) }, "Name", supporting = "e.g. Invoice finished jobs")
-                Text("When a ticket is set to", style = MaterialTheme.typography.titleSmall)
+                Text("When", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    statuses.forEach { st -> FilterChip(r.to == st.key, { r = r.copy(to = st.key) }, { Text(st.label) }) }
+                    FilterChip(r.`when` == "status", { r = r.copy(`when` = "status") }, { Text("It's set to a status") })
+                    FilterChip(r.`when` == "created", { r = r.copy(`when` = "created") }, { Text("A new ticket comes in") })
+                    FilterChip(r.`when` == "waiting", { r = r.copy(`when` = "waiting") }, { Text("It waits too long") })
                 }
-                Text("Coming from", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(r.from.isEmpty(), { r = r.copy(from = emptyList()) }, { Text("Any status") })
-                    statuses.filter { it.key != r.to }.forEach { st ->
-                        FilterChip(st.key in r.from, {
-                            r = r.copy(from = if (st.key in r.from) r.from - st.key else r.from + st.key)
-                        }, { Text(st.label) })
+                if (r.`when` != "created") {
+                    Text(if (r.`when` == "waiting") "Waiting in" else "Set to", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        statuses.forEach { st -> FilterChip(r.to == st.key, { r = r.copy(to = st.key) }, { Text(st.label) }) }
+                    }
+                }
+                if (r.`when` == "waiting") Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("For")
+                    androidx.compose.material3.OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(4) }, singleLine = true,
+                        modifier = Modifier.width(90.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                    FilterChip(inDays, { inDays = true }, { Text("days") })
+                    FilterChip(!inDays, { inDays = false }, { Text("hours") })
+                }
+                if (r.`when` == "status") {
+                    Text("Coming from", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(r.from.isEmpty(), { r = r.copy(from = emptyList()) }, { Text("Any status") })
+                        statuses.filter { it.key != r.to }.forEach { st ->
+                            FilterChip(st.key in r.from, {
+                                r = r.copy(from = if (st.key in r.from) r.from - st.key else r.from + st.key)
+                            }, { Text(st.label) })
+                        }
                     }
                 }
                 HorizontalDivider()
+                Text("Only for tickets that (optional)", style = MaterialTheme.typography.titleSmall)
+                Field(words, { words = it }, "Have one of these words in the title", supporting = "e.g. invoice, quote")
+                Field(hasTags, { hasTags = it }, "Have one of these tags", supporting = "e.g. #solar")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("low", "normal", "high", "urgent").forEach { p ->
+                        FilterChip(p in r.priorities, {
+                            r = r.copy(priorities = if (p in r.priorities) r.priorities - p else r.priorities + p)
+                        }, { Text(p.replaceFirstChar { it.uppercase() } + " priority") })
+                    }
+                }
+                if (sites.isNotEmpty()) {
+                    Text("At", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(r.siteId == null, { r = r.copy(siteId = null) }, { Text("Any site") })
+                        sites.forEach { st -> FilterChip(r.siteId == st.id, { r = r.copy(siteId = st.id) }, { Text(st.name) }) }
+                    }
+                }
+                HorizontalDivider()
+                Text("Then", style = MaterialTheme.typography.titleSmall)
+                if (r.`when` != "status") {
+                    Text("Set the status to", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(r.status == null, { r = r.copy(status = null) }, { Text("Leave it") })
+                        statuses.forEach { st -> FilterChip(r.status == st.key, { r = r.copy(status = st.key) }, { Text(st.label) }) }
+                    }
+                }
                 Text("Queue", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(r.queue.isNullOrBlank(), { r = r.copy(queue = null) }, { Text("Leave it") })
@@ -427,12 +504,23 @@ private fun RuleDialog(rule: WorkflowRule, statuses: List<StatusDef>, queues: Li
                 }
                 Field(addTags, { addTags = it }, "Add tags", supporting = "e.g. #invoice")
                 Field(removeTags, { removeTags = it }, "Remove tags")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tell whoever has the ticket", Modifier.weight(1f)); Switch(r.notifyAssignee, { r = r.copy(notifyAssignee = it) })
+                }
+                if (r.notifyAssignee) Field(r.message, { r = r.copy(message = it) }, "Message (optional)", supporting = "e.g. Parts still not here?")
                 if (!isNew) TextButton(onClick = onDelete) { Text("Delete this rule", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            TextButton(enabled = r.name.isNotBlank() && r.to.isNotBlank(), onClick = {
-                onSave(r.copy(name = r.name.trim(), from = r.from.filter { it != r.to }, addTags = tags(addTags), removeTags = tags(removeTags)))
+            val n = hours.toIntOrNull()
+            TextButton(enabled = r.name.isNotBlank() && (r.`when` == "created" || !r.to.isNullOrBlank()) &&
+                (r.`when` != "waiting" || (n != null && n > 0)), onClick = {
+                onSave(r.copy(name = r.name.trim(), from = if (r.`when` == "status") r.from.filter { it != r.to } else emptyList(),
+                    to = if (r.`when` == "created") null else r.to,
+                    hours = if (r.`when` == "waiting") (n ?: 1) * (if (inDays) 24.0 else 1.0) else null,
+                    status = if (r.`when` == "status") null else r.status,
+                    titleWords = words.split(',').map { it.trim() }.filter { it.isNotBlank() },
+                    tags = tags(hasTags), addTags = tags(addTags), removeTags = tags(removeTags)))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })

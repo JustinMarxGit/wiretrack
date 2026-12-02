@@ -1,0 +1,4 @@
+• Unassigned tickets are visible to everybody, so none slip through
+• Photos and videos finish uploading even if the app is closed
+• Select PDF text across pages; handles no longer cover the words
+• Workflow rules for new tickets and tickets left waiting; title, tag, priority and site conditions

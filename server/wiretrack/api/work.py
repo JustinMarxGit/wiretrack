@@ -243,10 +243,11 @@ def next_number(s: Session, day: date) -> tuple[int, str]:
 
 
 def can_see(c: Caller, t: Ticket, s: Session | None = None) -> bool:
-    """Seeing every ticket needs tickets.view_all; otherwise your own, ones assigned to you, and ones you follow."""
+    """Seeing every ticket needs tickets.view_all; otherwise your own, ones assigned to you, ones you follow, ones in
+    your queues, and any ticket nobody is assigned to (so an unassigned ticket can never fall through the cracks)."""
     if not c.has("tickets.view"):
         return False
-    if c.has("tickets.view_all") or c.user.id in (t.assignee_id, t.created_by):
+    if c.has("tickets.view_all") or t.assignee_id is None or c.user.id in (t.assignee_id, t.created_by):
         return True
     if s is not None and t.queue_id and s.get(QueueMember, (t.queue_id, c.user.id)) is not None:
         return True  # waiting in one of my queues
@@ -336,8 +337,8 @@ def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = 
     mine = select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)
     my_queues = select(QueueMember.queue_id).where(QueueMember.user_id == c.user.id)
     if not c.has("tickets.view_all"):
-        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.created_by == c.user.id, Ticket.id.in_(mine),
-                                Ticket.queue_id.in_(my_queues)))
+        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.assignee_id.is_(None),
+                                Ticket.created_by == c.user.id, Ticket.id.in_(mine), Ticket.queue_id.in_(my_queues)))
     if queue == "mine":
         query = query.where(Ticket.queue_id.in_(my_queues))
     elif queue == "none":
@@ -462,6 +463,8 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     if t.assignee_id:
         activity.notify(s, [t.assignee_id], "assigned", t, f"{activity.label(t)} was assigned to you",
                         actor=c.user)
+    workflow.created(s, t)
+    s.flush()
     return _render(s, [t])[0]
 
 

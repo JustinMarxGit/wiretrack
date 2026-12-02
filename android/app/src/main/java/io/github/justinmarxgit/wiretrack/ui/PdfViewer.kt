@@ -65,6 +65,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -144,10 +146,25 @@ private fun PdfWordPage.parsed(): List<Word> = words.mapNotNull { a ->
     }.getOrNull()
 }
 
-/** Selected words on one page, from word [a] to word [b] (either way round). */
-private data class Selection(val page: Int, val a: Int, val b: Int) {
-    val from get() = minOf(a, b)
-    val to get() = maxOf(a, b)
+/**
+ * Selected words, from word [a] on page [ap] (where it started) to word [b] on page [bp] (the end that moves),
+ * either way round and over as many pages as you like.
+ */
+private data class Selection(val ap: Int, val a: Int, val bp: Int, val b: Int) {
+    private val forward get() = ap < bp || (ap == bp && a <= b)
+    val fromPage get() = if (forward) ap else bp
+    val from get() = if (forward) a else b
+    val toPage get() = if (forward) bp else ap
+    val to get() = if (forward) b else a
+
+    /** The selected words on one page, or null if none of it is there. */
+    fun on(page: Int, count: Int): IntRange? =
+        if (page < fromPage || page > toPage || count == 0) null
+        else (if (page == fromPage) from else 0)..(if (page == toPage) to else count - 1)
+
+    /** Started again from the other end, so [b] is the end being moved. */
+    fun movingStart() = Selection(toPage, to, fromPage, from)
+    fun movingEnd() = Selection(fromPage, from, toPage, to)
 }
 
 /** The word closest to a point on the page (x, y as fractions; ratio = page height / width). */
@@ -314,6 +331,11 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
     var snipping by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<Selection?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
+    // Where each page is on screen, so a drag can carry on from one page into the next
+    val placed = remember { mutableStateMapOf<Int, Rect>() }
+    var area by remember { mutableStateOf(Rect.Zero) }
+    var dragAt by remember { mutableStateOf<Offset?>(null) }  // the finger moving the selection, on screen
+    var handleDragged by remember { mutableStateOf<String?>(null) }
     val page by remember { derivedStateOf { centerPage(list) } }
 
     // The words' places, for selecting: the server may still be reading a scan, so ask again for a while
@@ -330,6 +352,34 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
         }
     }
     LaunchedEffect(hint) { if (hint != null) { delay(3500); hint = null } }
+
+    /** The word under a point on screen: on the page there, or the nearest page. */
+    fun wordAt(p: Offset): Pair<Int, Int>? {
+        val w = words ?: return null
+        val hit = placed.entries.firstOrNull { p.y >= it.value.top && p.y <= it.value.bottom }
+            ?: placed.entries.minByOrNull { minOf(kotlin.math.abs(p.y - it.value.top), kotlin.math.abs(p.y - it.value.bottom)) }
+            ?: return null
+        val pageWords = w.getOrNull(hit.key)?.takeIf { it.isNotEmpty() } ?: return null
+        val r = hit.value
+        return hit.key to nearest(pageWords, ((p.x - r.left) / r.width).coerceIn(0f, 1f), ((p.y - r.top) / r.height).coerceIn(0f, 1f),
+            doc.ratios[hit.key])
+    }
+    // While a selection is being dragged: follow the finger, and scroll when it's near the top or bottom
+    val edge = with(LocalDensity.current) { 64.dp.toPx() }
+    val follow by rememberUpdatedState {
+        val p = dragAt
+        val sel = selection
+        if (p != null && sel != null) {
+            val delta = when {
+                p.y < area.top + edge -> -(area.top + edge - p.y) / 4
+                p.y > area.bottom - edge -> (p.y - (area.bottom - edge)) / 4
+                else -> 0f
+            }
+            if (delta != 0f) list.dispatchRawDelta(delta / scale)
+            wordAt(p)?.let { (pg, k) -> if (pg != sel.bp || k != sel.b) selection = sel.copy(bp = pg, b = k) }
+        }
+    }
+    LaunchedEffect(Unit) { while (true) { withFrameNanos { }; follow() } }
     BackHandler(enabled = selection != null) { selection = null }
 
     if (snipping) { SnipPages(app, doc, page, title, onDone = { snipping = false }); return }
@@ -337,7 +387,9 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
         choosing = false; scope.launch { list.scrollToItem(p - 1) }
     }
     if (showText) PageText(app, textPath, page, doc.count, title, onDismiss = { showText = false })
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { c ->
+        area = Rect(c.localToRoot(Offset.Zero), c.localToRoot(Offset(c.size.width.toFloat(), c.size.height.toFloat())))
+    }) {
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
         fun clampShift(x: Float) = x.coerceIn(-(width * (scale - 1)) / 2, (width * (scale - 1)) / 2)
@@ -366,7 +418,10 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
                 }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = shift)) {
             items(doc.count) { i ->
-                PdfPage(doc, i, words?.getOrNull(i), selection, onSelect = { selection = it }, onNoWords = {
+                PdfPage(doc, i, words?.getOrNull(i), selection,
+                    onPlaced = { r -> if (r == null) placed.remove(i) else placed[i] = r },
+                    onStart = { k -> selection = Selection(i, k, i, k) },
+                    onDrag = { dragAt = it }, onNoWords = {
                     hint = when {
                         words != null -> "There's no text on this page to select."
                         wordsState == "offline" -> "Selecting text needs a connection to the server."
@@ -416,17 +471,45 @@ private fun Pages(app: WireTrackApp, doc: PdfPages, title: String, textPath: Str
         }
 
         val sel = selection
-        val selWords = sel?.let { words?.getOrNull(it.page) }
-        if (sel != null && selWords != null) {
-            // Something's selected: copy it, take the whole page, or let go
+        val all = words
+        if (sel != null && all != null) {
+            // The two handles, above the pages so they keep working while the list scrolls under them
+            val mark = MaterialTheme.colorScheme.primary
+            fun tip(page: Int, k: Int, start: Boolean): Offset? {
+                val r = placed[page] ?: return null
+                val w = all.getOrNull(page)?.getOrNull(k) ?: return null
+                return Offset(r.left + (if (start) w.x0 else w.x1) * r.width, r.top + w.y1 * r.height) - area.topLeft
+            }
+            val startAt = if (handleDragged == "start") tip(sel.bp, sel.b, sel.bp < sel.ap || (sel.bp == sel.ap && sel.b <= sel.a))
+                else tip(sel.fromPage, sel.from, true)
+            val endAt = if (handleDragged == "end") tip(sel.bp, sel.b, !(sel.bp < sel.ap || (sel.bp == sel.ap && sel.b <= sel.a)))
+                else tip(sel.toPage, sel.to, false)
+            listOf("start" to startAt, "end" to endAt).forEach { (which, at) ->
+                if (at != null) key(which) {
+                    // Pointing at the text from below: the start's bulb hangs to the left, the end's to the right
+                    val leftSide = if (handleDragged == which) sel.bp < sel.ap || (sel.bp == sel.ap && sel.b <= sel.a) else which == "start"
+                    Handle(at, leftSide, mark,
+                        onStart = { handleDragged = which; selection = if (which == "start") sel.movingStart() else sel.movingEnd() },
+                        onMove = { dragAt = it + area.topLeft },
+                        onEnd = { handleDragged = null; dragAt = null })
+                }
+            }
+            // Something's selected: copy it, take the whole pages, or let go
             Row(Modifier.align(Alignment.BottomCenter).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("Copy") {
-                    context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("$title page ${sel.page + 1}", textOf(selWords, sel.from, sel.to)))
+                    val text = (sel.fromPage..sel.toPage).mapNotNull { pg ->
+                        val w = all.getOrNull(pg) ?: return@mapNotNull null
+                        sel.on(pg, w.size)?.let { textOf(w, it.first, it.last) }
+                    }.joinToString("\n\n")
+                    val pages = if (sel.fromPage == sel.toPage) "page ${sel.fromPage + 1}" else "pages ${sel.fromPage + 1}–${sel.toPage + 1}"
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("$title $pages", text))
                     selection = null
                     hint = "Copied."
                 }
-                Chip("Whole page") { selection = Selection(sel.page, 0, selWords.size - 1) }
+                Chip(if (sel.fromPage == sel.toPage) "Whole page" else "Whole pages") {
+                    val last = (all.getOrNull(sel.toPage)?.size ?: 1) - 1
+                    selection = Selection(sel.fromPage, 0, sel.toPage, last.coerceAtLeast(0))
+                }
                 Chip("✕") { selection = null }
             }
         } else {
@@ -514,35 +597,49 @@ private fun PageText(app: WireTrackApp, path: String, start: Int, count: Int, ti
 }
 
 /**
- * One page. Press and hold on a word to select it, keep dragging to select more; the two handles change where the
- * selection starts and ends.
+ * One page. Press and hold on a word to select it, keep dragging to select more (on into the next pages); the
+ * handles change where the selection starts and ends.
  */
 @Composable
-private fun PdfPage(doc: PdfPages, i: Int, words: List<Word>?, selection: Selection?, onSelect: (Selection?) -> Unit,
-                    onNoWords: () -> Unit) {
+private fun PdfPage(doc: PdfPages, i: Int, words: List<Word>?, selection: Selection?, onPlaced: (Rect?) -> Unit,
+                    onStart: (Int) -> Unit, onDrag: (Offset?) -> Unit, onNoWords: () -> Unit) {
     val bmp by produceState<Bitmap?>(null, i) { value = runCatching { doc.page(i) }.getOrNull() }
     val haptic = LocalHapticFeedback.current
     val ratio = doc.ratios[i]
-    val sel by rememberUpdatedState(selection?.takeIf { it.page == i })
-    val select by rememberUpdatedState(onSelect)
+    val range = selection?.on(i, words?.size ?: 0)
+    val start by rememberUpdatedState(onStart)
+    val drag by rememberUpdatedState(onDrag)
     val noWords by rememberUpdatedState(onNoWords)
+    val placed by rememberUpdatedState(onPlaced)
+    var coords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    // Kept while a drag that started here goes on, even when the page scrolls out of view
+    val pinnable = androidx.compose.ui.layout.LocalPinnableContainer.current
+    var pin by remember { mutableStateOf<androidx.compose.ui.layout.PinnableContainer.PinnedHandle?>(null) }
+    DisposableEffect(Unit) { onDispose { placed(null); pin?.release() } }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val mark = MaterialTheme.colorScheme.primary
     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).aspectRatio(1f / ratio).background(Color.White)
+        .onGloballyPositioned { c ->
+            coords = c
+            placed(Rect(c.localToRoot(Offset.Zero), c.localToRoot(Offset(c.size.width.toFloat(), c.size.height.toFloat()))))
+        }
         .pointerInput(words) {
-            var anchor = 0
+            var at = Offset.Zero
+            fun end() { drag(null); pin?.release(); pin = null }
             detectDragGesturesAfterLongPress(
                 onDragStart = { o ->
                     val w = words
                     if (w.isNullOrEmpty()) { noWords(); return@detectDragGesturesAfterLongPress }
-                    anchor = nearest(w, o.x / size.width, o.y / size.height, ratio)
+                    val k = nearest(w, o.x / size.width, o.y / size.height, ratio)
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    select(Selection(i, anchor, anchor))
-                }) { change, _ ->
-                val w = words
-                if (w.isNullOrEmpty()) return@detectDragGesturesAfterLongPress
+                    start(k)
+                    pin = pinnable?.pin()
+                    at = o
+                }, onDragEnd = { end() }, onDragCancel = { end() }) { change, amount ->
+                if (words.isNullOrEmpty()) return@detectDragGesturesAfterLongPress
                 change.consume()
-                select(Selection(i, anchor, nearest(w, change.position.x / size.width, change.position.y / size.height, ratio)))
+                at += amount
+                coords?.takeIf { it.isAttached }?.let { drag(it.localToRoot(at)) }
             }
         }
         .onSizeChanged { size = it },
@@ -550,45 +647,50 @@ private fun PdfPage(doc: PdfPages, i: Int, words: List<Word>?, selection: Select
         val b = bmp
         if (b == null) CircularProgressIndicator()
         else Image(b.asImageBitmap(), "Page ${i + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        val s = sel
-        if (s != null && words != null && s.to < words.size) {
+        if (range != null && words != null) {
             Canvas(Modifier.fillMaxSize()) {
-                for (k in s.from..s.to) {
+                for (k in range) {
                     val w = words[k]
                     drawRect(mark.copy(alpha = 0.3f), Offset(w.x0 * size.width, w.y0 * size.height),
                         Size((w.x1 - w.x0) * size.width, (w.y1 - w.y0) * size.height))
                 }
             }
-            // Handles: drag to move the start or the end of the selection
-            val first = words[s.from]
-            val last = words[s.to]
-            Handle(first.x0, first.y1, size, mark) { x, y -> select(Selection(i, nearest(words, x, y, ratio), s.to)) }
-            Handle(last.x1, last.y1, size, mark) { x, y -> select(Selection(i, s.from, nearest(words, x, y, ratio))) }
         }
     }
 }
 
-/** A selection handle at (x, y) on the page (fractions); a big area to grab, and it follows the finger. */
+/**
+ * A selection handle whose point touches the text at [tip] (below the first or last letter). The bulb hangs below,
+ * to the left for the start and to the right for the end, so it never covers the words; a big area to grab.
+ */
 @Composable
-private fun Handle(x: Float, y: Float, page: IntSize, color: Color, onMove: (Float, Float) -> Unit) {
-    if (page == IntSize.Zero) return
-    val half = with(LocalDensity.current) { 22.dp.toPx() }
+private fun Handle(tip: Offset, leftSide: Boolean, color: Color, onStart: () -> Unit, onMove: (Offset) -> Unit, onEnd: () -> Unit) {
+    val density = LocalDensity.current
+    val r = with(density) { 9.dp.toPx() }
+    val box = with(density) { 44.dp.toPx() }
+    val aim = with(density) { 6.dp.toPx() }
+    val start by rememberUpdatedState(onStart)
     val move by rememberUpdatedState(onMove)
-    var at by remember { mutableStateOf<Offset?>(null) }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.offset { IntOffset((x * page.width - half).roundToInt(), (y * page.height - half / 3).roundToInt()) }
-            .size(44.dp)
-            .pointerInput(Unit) {
-                detectDragGestures(onDragStart = { at = Offset(x * page.width, y * page.height) },
-                    onDragEnd = { at = null }, onDragCancel = { at = null }) { change, drag ->
-                    change.consume()
-                    val p = (at ?: return@detectDragGestures) + drag
-                    at = p
-                    // Aim a little above the finger, at the line of text
-                    move((p.x / page.width).coerceIn(0f, 1f), ((p.y - half / 2) / page.height).coerceIn(0f, 1f))
-                }
-            }) {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(18.dp).background(color, CircleShape))
+    val end by rememberUpdatedState(onEnd)
+    val tipNow by rememberUpdatedState(tip)
+    // The bulb's centre, and the 44dp grab box around it
+    val bulb = Offset(tip.x + if (leftSide) -r else r, tip.y + r)
+    Box(Modifier.offset { IntOffset((bulb.x - box / 2).roundToInt(), (bulb.y - box / 2).roundToInt()) }
+        .size(with(density) { box.toDp() })
+        .pointerInput(Unit) {
+            var at = Offset.Zero
+            detectDragGestures(onDragStart = { at = tipNow; start() }, onDragEnd = { end() }, onDragCancel = { end() }) { change, d ->
+                change.consume()
+                at += d
+                // Aim just above the point, at the line of text
+                move(Offset(at.x, at.y - aim))
+            }
+        }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2, size.height / 2)
+            drawCircle(color, r, c)
+            // The square corner reaching up to the text
+            drawRect(color, Offset(if (leftSide) c.x else c.x - r, c.y - r), Size(r, r))
         }
     }
 }

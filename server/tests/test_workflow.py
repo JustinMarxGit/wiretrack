@@ -101,7 +101,7 @@ def test_limits_on_how_tickets_move(client, boss):
     # Only the Accounts queue closes; Office (not in the queue) and technicians can't, Amy can
     assert client.patch(f"/api/tickets/{t['id']}", headers=sam, json={"status": "closed"}).json()["error"] == \
         "status_not_yours"
-    client.post(f"/api/tickets/{t['id']}/follow", headers=sam)
+    client.patch(f"/api/tickets/{t['id']}", headers=sam, json={"assignee_id": _me(client, sam)})  # no longer open to all
     r = client.patch(f"/api/tickets/{t['id']}", headers=amy, json={"status": "closed"})
     assert r.status_code == 404  # she can't see it until it's in her queue
     client.patch(f"/api/tickets/{t['id']}", headers=sam, json={"queue_id": accounts["id"]})
@@ -126,3 +126,51 @@ def _jpeg() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "JPEG")
     return buf.getvalue()
+
+
+def test_new_tickets_and_conditions(client, boss):
+    office = _queue(client, boss, "Office")
+    _workflow(client, boss, rules=[
+        {"name": "Invoices to the office", "when": "created", "title_words": ["invoice", "quote"], "queue": office["id"]},
+        {"name": "Urgent first", "when": "created", "priorities": ["urgent"], "add_tags": ["now"]},
+    ])
+    a = _ticket(client, boss, title="Send INVOICE to Smith")
+    b = _ticket(client, boss, title="Replace DB board", priority="urgent")
+    c = _ticket(client, boss, title="Replace plug")
+    assert a["queue"]["name"] == "Office" and a["tags"] == []
+    assert b["queue"] is None and b["tags"] == ["now"]
+    assert c["queue"] is None and c["tags"] == []
+    bad = client.put("/api/settings/workflow", headers=boss, json={"rules": [{"name": "x", "when": "waiting", "to": "open"}]})
+    assert bad.status_code == 400
+
+
+def test_tickets_left_waiting(client, boss):
+    from datetime import UTC, datetime, timedelta
+
+    from wiretrack import db, workflow
+    stores = _queue(client, boss, "Stores")
+    _workflow(client, boss, rules=[
+        {"name": "Chase parts", "when": "waiting", "to": "waiting", "hours": 72, "queue": stores["id"],
+         "priority": "high", "status": "in_progress", "notify_assignee": True, "message": "Parts still not here"},
+        # Would run if rules chained: a rule's status change must not start it
+        {"name": "Chain", "to": "in_progress", "add_tags": ["chained"]},
+    ])
+    t = _ticket(client, boss)
+    client.patch(f"/api/tickets/{t['id']}", headers=boss, json={"status": "waiting"})
+    soon = datetime.now(UTC) + timedelta(hours=10)
+    later = datetime.now(UTC) + timedelta(hours=73)
+    with db.session() as s:
+        assert workflow.run_waiting(s, at=soon) == 0
+    with db.session() as s:
+        assert workflow.run_waiting(s, at=later) == 1
+    got = client.get(f"/api/tickets/{t['id']}", headers=boss).json()
+    assert got["queue"]["name"] == "Stores" and got["priority"] == "high" and got["status"] == "in_progress"
+    assert "chained" not in got["tags"]
+    assert any(e["action"] == "status" and e["details"].get("rule") == "Chase parts" for e in got["history"])
+    # Once per stay: back to Waiting starts the clock again, but the same stay never fires twice
+    with db.session() as s:
+        assert workflow.run_waiting(s, at=later) == 0
+    client.patch(f"/api/tickets/{t['id']}", headers=boss, json={"status": "waiting"})
+    with db.session() as s:
+        assert workflow.run_waiting(s, at=soon) == 0
+        assert workflow.run_waiting(s, at=later) == 1

@@ -12,7 +12,7 @@ from .. import audit, workflow
 from ..auth import client_ip, requires
 from ..db import DB
 from ..errors import bad_request, conflict, not_found
-from ..models import Queue, QueueMember, Role, Setting, Ticket, User
+from ..models import Queue, QueueMember, Role, Setting, Site, Ticket, User
 from .work import PRIORITIES, statuses
 
 router = APIRouter(prefix="/api")
@@ -125,8 +125,19 @@ class Rule(BaseModel):
     id: str | None = None
     name: str = Field(min_length=1, max_length=80)
     on: bool = True
+    when: Literal["status", "created", "waiting"] = "status"
     from_: list[str] = Field(default=[], alias="from")
-    to: str
+    to: str | None = None     # the status it's set to (status), or sits in (waiting)
+    hours: float | None = Field(default=None, ge=1, le=8760)
+    # Conditions
+    title_words: list[str] = Field(default=[], max_length=20)
+    tags: list[str] = Field(default=[], max_length=20)
+    priorities: list[str] = Field(default=[], max_length=4)
+    site_id: str | None = None
+    # Actions (besides queue, assign, priority, tags below)
+    status: str | None = None
+    notify_assignee: bool = False
+    message: str = Field(default="", max_length=300)
     queue: str | None = None  # a queue id, "none" to take it out, or None to leave it
     assign: str = "keep"      # keep, clear, creator, or a person's id
     priority: str | None = None
@@ -185,10 +196,22 @@ def put_workflow(body: WorkflowBody, c: requires("settings.manage"), request: Re
         if any(entry.values()):
             out_statuses[key] = entry
     out_rules = []
+    sites = {str(x) for x in s.scalars(select(Site.id))}
     for r in body.rules:
-        status_ok(r.to)
+        if r.when in ("status", "waiting"):
+            if not r.to:
+                raise bad_request(f"\"{r.name}\" needs a status.", "invalid")
+            status_ok(r.to)
+        if r.when == "waiting" and not r.hours:
+            raise bad_request(f"\"{r.name}\" needs how long a ticket waits (in hours).", "invalid")
         for k in r.from_:
             status_ok(k)
+        if r.status:
+            status_ok(r.status)
+        if r.site_id and r.site_id not in sites:
+            raise bad_request(f"The site in \"{r.name}\" doesn't exist any more.", "unknown_ref")
+        if any(p not in PRIORITIES for p in r.priorities):
+            raise bad_request("Priority must be low, normal, high or urgent.")
         if r.queue not in (None, "", "none") and r.queue not in queues:
             raise bad_request(f"The queue in \"{r.name}\" doesn't exist any more.", "unknown_ref")
         if r.assign not in workflow.ASSIGN:
@@ -200,8 +223,15 @@ def put_workflow(body: WorkflowBody, c: requires("settings.manage"), request: Re
                 raise bad_request(f"The person in \"{r.name}\" isn't a current user.", "unknown_ref")
         if r.priority and r.priority not in PRIORITIES:
             raise bad_request("Priority must be low, normal, high or urgent.")
-        out_rules.append({"id": r.id or uuid.uuid4().hex[:12], "name": r.name.strip(), "on": r.on,
-                          "from": list(dict.fromkeys(r.from_)), "to": r.to, "queue": r.queue or None,
+        out_rules.append({"id": r.id or uuid.uuid4().hex[:12], "name": r.name.strip(), "on": r.on, "when": r.when,
+                          "from": list(dict.fromkeys(r.from_)) if r.when == "status" else [],
+                          "to": r.to if r.when != "created" else None,
+                          "hours": r.hours if r.when == "waiting" else None,
+                          "title_words": [w.strip() for w in r.title_words if w.strip()],
+                          "tags": [x.strip().lstrip("#") for x in r.tags if x.strip()],
+                          "priorities": list(dict.fromkeys(r.priorities)), "site_id": r.site_id or None,
+                          "status": r.status or None, "notify_assignee": r.notify_assignee,
+                          "message": r.message.strip(), "queue": r.queue or None,
                           "assign": r.assign, "priority": r.priority or None,
                           "add_tags": [x.strip().lstrip("#") for x in r.add_tags if x.strip()],
                           "remove_tags": [x.strip().lstrip("#") for x in r.remove_tags if x.strip()],
