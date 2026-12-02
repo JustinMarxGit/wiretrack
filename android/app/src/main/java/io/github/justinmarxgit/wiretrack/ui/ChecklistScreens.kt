@@ -321,7 +321,7 @@ fun TemplatesScreen(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit, on
     Page("Checklists", onBack = onBack, actions = {
         if (canEdit) IconButton(onClick = { open(Sub.Template(null, null)) }) { Icon(Icons.Outlined.Add, "New checklist") }
     }) {
-        Muted("Reusable checklists for items: steps, choices, and logic like \"only if three-phase\" or \"for each string\".")
+        
         ErrorBox(error)
         if (canEdit) BigButton("New checklist", { open(Sub.Template(null, null)) })
         val list = templates ?: return@Page Loading()

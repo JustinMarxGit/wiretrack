@@ -34,6 +34,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +80,7 @@ private fun SecureWhileShown() {
 // Device logins ------------------------------------------------------------------------------------------
 
 @Composable
-fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, onChanged: () -> Unit) {
+fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, addRequests: Int = 0, onChanged: () -> Unit) {
     val logins = item.logins ?: return  // no permission: nothing shown at all
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -86,6 +88,8 @@ fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, onChanged: ()
     var editing by remember { mutableStateOf<DeviceLogin?>(null) }
     var adding by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Add, from the page's + menu
+    LaunchedEffect(addRequests) { if (addRequests > 0) adding = true }
 
     shown?.let { l ->
         SecureWhileShown()
@@ -113,12 +117,8 @@ fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, onChanged: ()
         }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Logins and passwords", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        if (canEdit) TextButton(onClick = { adding = true }) { Text("+ Add") }
-    }
     ErrorBox(error)
-    if (logins.isEmpty()) Muted("The device's default login, admin page, PIN or Wi-Fi key. Kept encrypted.")
+    if (logins.isNotEmpty()) Text("Logins and passwords", style = MaterialTheme.typography.titleSmall)
     logins.forEach { l ->
         ListItem(
             headlineContent = { Text(l.label) },
@@ -127,10 +127,10 @@ fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, onChanged: ()
             leadingContent = { Icon(Icons.Outlined.Key, null) },
             trailingContent = {
                 Row {
-                    TextButton(onClick = {
+                    IconButton(onClick = {
                         scope.launch { try { shown = app.api.revealLogin(l.id) } catch (e: Exception) { error = e.friendly() } }
-                    }) { Text("Show") }
-                    if (canEdit) TextButton(onClick = { editing = l }) { Text("Edit") }
+                    }) { Icon(Icons.Outlined.Visibility, "Show the password") }
+                    if (canEdit) IconButton(onClick = { editing = l }) { Icon(Icons.Outlined.Edit, "Change") }
                 }
             },
         )
@@ -172,13 +172,16 @@ private fun LoginDialog(existing: DeviceLogin?, onDismiss: () -> Unit, onSave: (
 // Documents ------------------------------------------------------------------------------------------------
 
 @Composable
-fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub) -> Unit, onChanged: () -> Unit) {
+fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub) -> Unit, addRequests: Int = 0,
+                     onChanged: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var picked by remember { mutableStateOf<android.net.Uri?>(null) }
     var progress by remember { mutableStateOf<Float?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> picked = uri }
+    // Add, from the page's paperclip
+    LaunchedEffect(addRequests) { if (addRequests > 0) pick.launch(arrayOf("application/pdf", "*/*")) }
 
     picked?.let { uri ->
         val name = remember(uri) {
@@ -228,13 +231,9 @@ fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub
         )
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Documents", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        if (canEdit) TextButton(onClick = { pick.launch(arrayOf("application/pdf", "*/*")) }) { Text("+ Add") }
-    }
     ErrorBox(error)
     progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
-    if (item.documents.isEmpty()) Muted("Manuals, datasheets and certificates (PDF or any file).")
+    if (item.documents.isNotEmpty()) Text("Documents", style = MaterialTheme.typography.titleSmall)
     item.documents.forEach { d ->
         ListItem(
             headlineContent = { Text(d.title) },

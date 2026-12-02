@@ -371,7 +371,6 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
                 }
                 list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (selected.isEmpty()) item { Muted("Long-press a ticket to select several.") }
                     items(list, key = { it.id }) { t ->
                         TicketCard(t, look, selected = t.id in selected, onLongClick = {
                             if (t.id in selected) selected.remove(t.id) else selected.add(t.id)
@@ -829,33 +828,6 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
             }
         }
         Spacer(Modifier.height(24.dp))
-    }
-}
-
-/** A small rounded label with an icon on the ticket's header; tappable when there's more behind it. */
-@Composable
-private fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, tint: Color? = null,
-                     onClick: (() -> Unit)? = null) {
-    Surface(onClick = onClick ?: {}, enabled = onClick != null, color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = MaterialTheme.shapes.small) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(16.dp), tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(text, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/** An icon button that says what it does when held. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ActionIcon(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color? = null,
-                       onClick: () -> Unit) {
-    TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState()) {
-        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
-            Icon(icon, label, tint = tint ?: LocalContentColor.current)
-        }
     }
 }
 

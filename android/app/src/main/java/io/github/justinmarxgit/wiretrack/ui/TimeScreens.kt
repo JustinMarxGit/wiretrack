@@ -168,19 +168,17 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
                 IconButton(onClick = { open(Sub.Reports) }) { Icon(Icons.Outlined.BarChart, "Reports") }
             }
             ErrorBox(error)
-            TimerCard(timer?.running, onStart = { pickingTimer = true }, onStop = {
-                scope.launch { try { app.api.stopTimer(); reload++ } catch (e: Exception) { error = e.friendly() } }
-            })
-            here?.let { h ->
-                NoteBox("You're at ${h.name} since ${Instant.ofEpochMilli(h.since).atZone(ZoneId.systemDefault()).format(HM)}.")
-            }
-            if (!tracking) Card(onClick = { open(Sub.TimeOnSite) },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("Turn on time on site", style = MaterialTheme.typography.titleSmall)
-                    Muted("WireTrack notices when you arrive at and leave a job site, and suggests the time here.")
-                }
-            }
+            val list0 = entries.orEmpty()
+            val today0 = LocalDate.now()
+            val weekStart0 = today0.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            // The timer and the totals together, at the top
+            TimerCard(timer?.running,
+                today = list0.filter { local(it.startedAt).toLocalDate() == today0 }.sumOf { it.minutes },
+                week = list0.filter { !local(it.startedAt).toLocalDate().isBefore(weekStart0) }.sumOf { it.minutes },
+                here = here?.let { h -> "At ${h.name} since ${Instant.ofEpochMilli(h.since).atZone(ZoneId.systemDefault()).format(HM)}" },
+                onStart = { pickingTimer = true }, onStop = {
+                    scope.launch { try { app.api.stopTimer(); reload++ } catch (e: Exception) { error = e.friendly() } }
+                })
             suggestions.forEach { s ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -195,14 +193,7 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
             val list = entries
             if (list == null && error == null) Loading()
             if (list != null) {
-                val today = LocalDate.now()
-                val weekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                val todayMin = list.filter { local(it.startedAt).toLocalDate() == today }.sumOf { it.minutes }
-                val weekMin = list.filter { !local(it.startedAt).toLocalDate().isBefore(weekStart) }.sumOf { it.minutes }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Total("Today", todayMin, Modifier.weight(1f))
-                    Total("This week", weekMin, Modifier.weight(1f))
-                }
+                val today = today0
                 if (list.isEmpty()) Muted("No time logged in the last 30 days.")
                 list.groupBy { local(it.startedAt).toLocalDate() }.forEach { (day, rows) ->
                     Row(Modifier.padding(top = 8.dp)) {
@@ -214,16 +205,6 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
                 }
             }
             Spacer(Modifier.heightIn(min = 80.dp))
-        }
-    }
-}
-
-@Composable
-private fun Total(label: String, minutes: Int, modifier: Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(14.dp)) {
-            Muted(label)
-            Text(duration(minutes), style = MaterialTheme.typography.headlineSmall)
         }
     }
 }
@@ -241,25 +222,27 @@ private fun EntryRow(e: TimeEntry, showUser: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TimerCard(running: TimeEntry?, onStart: () -> Unit, onStop: () -> Unit) {
+private fun TimerCard(running: TimeEntry?, today: Int, week: Int, here: String?, onStart: () -> Unit, onStop: () -> Unit) {
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(running?.id) {
         while (running != null) { nowMs = System.currentTimeMillis(); delay(1000) }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+    HeaderCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 if (running == null) {
-                    Text("Timer", style = MaterialTheme.typography.titleSmall)
-                    Muted("Start it when you begin; stop it when you're done.")
+                    Text("Today ${duration(today)}", style = MaterialTheme.typography.headlineSmall)
+                    Muted("This week ${duration(week)}")
                 } else {
-                    Text(running.label(), style = MaterialTheme.typography.titleSmall)
                     val secs = (nowMs - local(running.startedAt).toInstant().toEpochMilli()) / 1000
                     Text(clock(secs.coerceAtLeast(0)), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                    Text(running.label(), style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
+                here?.let { Muted(it) }
             }
-            if (running == null) Button(onClick = onStart) { Icon(Icons.Outlined.PlayArrow, null); Text(" Start") }
-            else Button(onClick = onStop) { Icon(Icons.Outlined.Stop, null); Text(" Stop") }
+            if (running == null) ActionIcon("Start the timer", Icons.Outlined.PlayArrow, onClick = onStart)
+            else ActionIcon("Stop the timer", Icons.Outlined.Stop, tint = MaterialTheme.colorScheme.error, onClick = onStop)
         }
     }
 }

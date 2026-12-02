@@ -47,6 +47,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** Screen with a title bar, an optional back arrow and scrolling content sized for one-handed use. */
@@ -279,3 +291,48 @@ fun <T> rememberCached(key: String, initial: T? = null): androidx.compose.runtim
     }
     return state
 }
+
+// Header cards and icon actions (the same on tickets, items and sites) ------------------------------------
+
+/** The top of a page: what it is, apart from everything below. */
+@Composable
+fun HeaderCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+/** A row of icon actions under the header, then a clear break before the rest of the page. */
+@Composable
+fun ActionRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, content = content)
+    HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** A small rounded label with an icon, on a page's header card; tappable when there's more behind it. */
+@Composable
+fun InfoChip(icon: ImageVector, text: String, tint: Color? = null,
+                     onClick: (() -> Unit)? = null) {
+    Surface(onClick = onClick ?: {}, enabled = onClick != null, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = MaterialTheme.shapes.small) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(16.dp), tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** An icon button that says what it does when held. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActionIcon(label: String, icon: ImageVector, tint: Color? = null,
+                       onClick: () -> Unit) {
+    TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState()) {
+        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
+            Icon(icon, label, tint = tint ?: LocalContentColor.current)
+        }
+    }
+}
+

@@ -229,6 +229,6 @@ fun NotificationsScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Un
             Icons.Outlined.NotificationsActive) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }
-        Muted("Time on site shows a quiet notification while it's on; Android needs it. Turn it off in Time on site.")
+
     }
 }

@@ -871,8 +871,7 @@ private fun SnipPages(app: WireTrackApp, doc: PdfPages, startPage: Int, title: S
                     covered.size == 1 -> "Snip from page ${covered[0] + 1}"
                     else -> "Snip from pages ${covered.first() + 1}–${covered.last() + 1}"
                 }, style = MaterialTheme.typography.titleMedium)
-                Muted("Drag near the box's edges or corners to resize it, inside a small box to move it, anywhere else to " +
-                    "scroll. Two fingers always scroll; the handle on the right jumps through the PDF.")
+                Muted("Drag the box's edges to resize it. Scroll with a flick, two fingers or the handle on the right.")
                 saved?.let { NoteBox(it) }
                 ErrorBox(error)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {

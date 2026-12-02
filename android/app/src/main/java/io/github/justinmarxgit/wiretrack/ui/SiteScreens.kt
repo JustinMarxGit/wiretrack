@@ -48,6 +48,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,6 +158,7 @@ suspend fun currentLocation(context: Context): Location? {
     return lm.getLastKnownLocation(provider)
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit,
                onBack: () -> Unit) {
@@ -173,6 +182,9 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
     var error by remember { mutableStateOf<String?>(null) }
     var savedNote by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    // A site opens to read; the pencil changes it (a new one starts in the form)
+    var editing by remember { mutableStateOf(id == null) }
+    var menu by remember { mutableStateOf(false) }
 
     LaunchedEffect(id) {
         if (id == null) return@LaunchedEffect
@@ -200,23 +212,60 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
         if (granted.values.any { it }) locate() else error = "WireTrack needs location permission to save where the site is."
     }
 
-    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = onBack) {
+    androidx.activity.compose.BackHandler(enabled = editing && id != null) { editing = false }
+    fun directions() {
+        try { openInMaps(context, address.ifBlank { name }, lat, lng, "Directions with") }
+        catch (e: Exception) { error = "No maps app is installed." }
+    }
+    fun call() = context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
+
+    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = if (editing && id != null) { { editing = false } } else onBack,
+        actions = {
+            if (id != null && !editing) {
+                if (canEdit) IconButton(onClick = { editing = true; savedNote = null }) { Icon(Icons.Outlined.Edit, "Edit") }
+                if (canDelete) Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menu = false; deleting = true })
+                    }
+                }
+            }
+        }) {
         ErrorBox(error)
         if (!loaded) return@Page Loading()
         savedNote?.let { NoteBox(it) }
+        if (!editing && id != null) {
+            HeaderCard {
+                Text(name, style = MaterialTheme.typography.headlineSmall)
+                if (address.isNotBlank()) Text(address)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (customer.isNotBlank()) InfoChip(Icons.Outlined.PersonOutline, customer)
+                    if (phone.isNotBlank()) InfoChip(Icons.Outlined.Phone, phone) { call() }
+                    if (lat == null) InfoChip(Icons.Outlined.LocationOff, "No location yet", onClick = if (canEdit) { { editing = true } } else null)
+                }
+                if (notes.isNotBlank()) Text(notes, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            ActionRow {
+                if (lat != null || address.isNotBlank()) ActionIcon("Directions", Icons.Outlined.Directions) { directions() }
+                if (phone.isNotBlank()) ActionIcon("Call ${customer.ifBlank { "the customer" }}", Icons.Outlined.Phone) { call() }
+                ActionIcon("New ticket here", Icons.Outlined.Add) { open(Sub.NewTicket(Site(id, name, address))) }
+            }
+            val (openOnes, closedOnes) = tickets.partition { it.closedAt == null }
+            Text("Tickets here" + if (tickets.isNotEmpty()) " (${openOnes.size} open)" else "", style = MaterialTheme.typography.titleSmall)
+            if (tickets.isEmpty()) Muted("No tickets at this site yet.")
+            (openOnes + closedOnes).forEach { t ->
+                ListItem(headlineContent = { Text(t.title) },
+                    supportingContent = { Text(t.number) },
+                    trailingContent = { StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status)) },
+                    modifier = Modifier.clickable { open(Sub.Ticket(t.id)) })
+            }
+            return@Page
+        }
         Field(name, { name = it }, "Site name")
         Field(address, { address = it }, "Address")
         Field(customer, { customer = it }, "Customer")
         Field(phone, { phone = it }, "Customer phone", keyboard = KeyboardType.Phone)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (phone.isNotBlank()) SecondButton("Call", {
-                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
-            }, modifier = Modifier.weight(1f))
-            if (lat != null || address.isNotBlank()) SecondButton("Directions", {
-                try { openInMaps(context, address.ifBlank { name }, lat, lng, "Directions with") }
-                catch (e: Exception) { error = "No maps app is installed." }
-            }, modifier = Modifier.weight(1f))
-        }
         LongTextField(notes, { notes = it }, label = "Notes (gate code, where the DB board is…)", minLines = 2)
 
         // Picking the place in Google Maps or Waze: they share it back to WireTrack
@@ -224,7 +273,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
             try { openInMaps(context, address.ifBlank { name }.ifBlank { "" }, null, null, "Find the site with") }
             catch (e: Exception) { error = "No maps app is installed." }
         })
-        Muted("Find the place there, tap Share, then WireTrack. The address and location come back here.")
+        Muted("Find the place there, then Share it to WireTrack.")
         if (address.isNotBlank()) SecondButton(if (looking) "Looking up the address…" else "Look up this address", {
             looking = true; error = null
             scope.launch {
@@ -260,27 +309,11 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
                         lat?.let { put("latitude", it) }; lng?.let { put("longitude", it) }
                         if (id == null) put("id", UUID.randomUUID().toString())
                     }
-                    if (id == null) { app.api.createSite(body); onBack() } else { app.api.updateSite(id, body); savedNote = "Saved." }
+                    if (id == null) { app.api.createSite(body); onBack() } else { app.api.updateSite(id, body); editing = false }
                 } catch (e: Exception) { error = e.friendly() } finally { busy = false }
             }
         }, busy = busy, enabled = name.isNotBlank())
 
-        if (id != null) {
-            Text("Tickets here", style = MaterialTheme.typography.titleSmall)
-            if (tickets.isEmpty()) Muted("No tickets at this site yet.")
-            tickets.forEach { t ->
-                ListItem(headlineContent = { Text(t.title) },
-                    supportingContent = { Text("${t.number} · ${MetaCache.label(t.status)}") },
-                    modifier = Modifier.clickable { open(Sub.Ticket(t.id)) })
-            }
-            SecondButton("New ticket at this site", {
-                open(Sub.NewTicket(Site(id, name, address)))
-            })
-            if (canDelete && loaded) {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                TextButton(onClick = { deleting = true }) { Text("Delete site", color = MaterialTheme.colorScheme.error) }
-            }
-        }
     }
     if (deleting && id != null) DeleteSiteDialog(app, id, name, onDismiss = { deleting = false }, onDeleted = onBack)
 }

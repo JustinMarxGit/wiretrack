@@ -31,6 +31,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Tab
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.outlined.SettingsApplications
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.Add
@@ -495,7 +507,7 @@ private fun historyLine(meta: InvMeta?, action: String, d: JsonObject): String {
     } + (if (action != "status") v("note")?.let { " — $it" } ?: "" else "")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -509,6 +521,12 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
     var addingConfig by remember { mutableStateOf(false) }
     var pickingTemplate by remember { mutableStateOf(false) }
     var pendingCamera by remember { mutableStateOf<Uri?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var attach by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var addLogin by remember { mutableStateOf(0) }
+    var addDocument by remember { mutableStateOf(0) }
+    var tab by rememberSaveable(id) { mutableStateOf(0) }
     val uploads by app.uploads.items.collectAsState()
     val finished by app.uploads.finished.collectAsState()
 
@@ -560,127 +578,147 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
 
     Page(i?.name ?: "Item", onBack = onBack, actions = {
         if (canEdit && i != null) IconButton(onClick = { open(Sub.EditItem(i.id)) }) { Icon(Icons.Outlined.Edit, "Edit") }
+        if (canDelete && i != null) Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menu = false; deleting = true })
+            }
+        }
     }) {
         ErrorBox(error)
         if (i == null) return@Page Loading()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                i.category?.let { Muted(meta?.path(it.id)?.ifBlank { null } ?: it.name) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ItemStatusPill(meta, i.status)
-                    if (i.isLow) Text("Low stock", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-            Text(i.amount, style = MaterialTheme.typography.headlineMedium)
-        }
-        if (i.where.isNotBlank()) Text(i.where, style = MaterialTheme.typography.titleMedium)
-        i.ticket?.let { t ->
-            ListItem(headlineContent = { Text("${t.number} · ${t.title}") }, supportingContent = { Text("Ticket") },
-                modifier = Modifier.clickable { open(Sub.Ticket(t.id)) })
-        }
-
-        if (canEdit) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickAction("To ticket", Icons.Outlined.Assignment, Modifier.weight(1f)) { action = "allocate" }
-                QuickAction("Installed", Icons.Outlined.Build, Modifier.weight(1f)) { action = "install" }
-                QuickAction("Move", Icons.Outlined.LocalShipping, Modifier.weight(1f)) { action = "move" }
-                QuickAction("Status", Icons.Outlined.Rule, Modifier.weight(1f)) { action = "status" }
-            }
-        }
-
-        // Details: only what's filled in
-        val details = buildList {
-            if (i.manufacturer.isNotBlank()) add("Manufacturer" to i.manufacturer)
-            if (i.model.isNotBlank()) add("Model" to i.model)
-            if (i.partNumber.isNotBlank()) add("Part number" to i.partNumber)
-            i.serial?.let { add("Serial number" to it) }
-            meta?.category(i.category?.id)?.fields?.forEach { f ->
-                i.fields[f.key]?.jsonPrimitive?.contentOrNull?.let { v ->
-                    add(f.label to (if (f.type == "yes_no") (if (v == "true") "Yes" else "No") else v) + if (f.unit.isNotBlank()) " ${f.unit}" else "")
-                }
-            }
-            i.lowStock?.let { add("Low stock below" to "${it.toString().removeSuffix(".0")} ${i.unit}") }
-            i.installedAt?.let { add("Installed on" to shortTime(it)) }
-        }
-        if (details.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
-            SelectionContainer {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    details.forEach { (k, v) ->
-                        Row { Text(k, Modifier.width(130.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); Text(v) }
+        // What it is and where: apart from everything below
+        HeaderCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    i.category?.let { Muted(meta?.path(it.id)?.ifBlank { null } ?: it.name) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ItemStatusPill(meta, i.status)
+                        if (i.isLow) Text("Low stock", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge)
                     }
                 }
+                Text(i.amount, style = MaterialTheme.typography.headlineMedium)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (i.where.isNotBlank()) InfoChip(Icons.Outlined.LocationOn, i.where)
+                i.ticket?.let { t -> InfoChip(Icons.Outlined.Assignment, t.number) { open(Sub.Ticket(t.id)) } }
+                i.serial?.let { InfoChip(Icons.Outlined.Tag, it) }
+                i.tags.forEach { StatusPill("#$it") }
             }
         }
-        if (i.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            i.tags.forEach { StatusPill(it) }
-        }
-        if (i.notes.isNotBlank()) Text(i.notes)
 
-        // Checklists
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Checklists", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (canEdit) TextButton(onClick = { pickingTemplate = true }) { Text("+ Add") }
-        }
-        if (i.checklists.isEmpty()) Muted("Commissioning or handover steps for this item.")
-        i.checklists.forEach { r ->
-            ListItem(
-                headlineContent = { Text(r.name) },
-                supportingContent = { Text(if (r.status == "done") "Done · ${shortTime(r.completedAt)}" else "${r.answered} of ${r.total} answered") },
-                leadingContent = { Icon(if (r.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Checklist, null,
-                    tint = if (r.status == "done") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                modifier = Modifier.clickable { open(Sub.Run(r.id)) },
-            )
-        }
-
-        LoginsSection(app, i, canEdit) { reload++ }
-        DocumentsSection(app, i, canEdit, open) { reload++ }
-
-        // Photos (labels, serial plates, the installation)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Photos", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (canEdit) {
-                IconButton(onClick = { cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } }) {
-                    Icon(Icons.Outlined.PhotoCamera, "Take a photo")
-                }
-                IconButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }) {
-                    Icon(Icons.Outlined.Image, "Add from gallery")
+        if (canEdit) ActionRow {
+            ActionIcon("To a ticket", Icons.Outlined.Assignment) { action = "allocate" }
+            ActionIcon("Installed", Icons.Outlined.Build) { action = "install" }
+            ActionIcon("Move", Icons.Outlined.LocalShipping) { action = "move" }
+            ActionIcon("Status", Icons.Outlined.Rule) { action = "status" }
+            Box {
+                ActionIcon("Attach a photo or document", Icons.Outlined.AttachFile) { attach = true }
+                DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
+                    DropdownMenuItem(text = { Text("Take a photo") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
+                        onClick = { attach = false; tab = 1; cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } })
+                    DropdownMenuItem(text = { Text("From the gallery") }, leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                        onClick = { attach = false; tab = 1; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
+                    DropdownMenuItem(text = { Text("A document (PDF or any file)") }, leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                        onClick = { attach = false; tab = 1; addDocument++ })
                 }
             }
-        }
-        uploads.filter { it.ticketId == id }.forEach { u ->
-            Muted(if (u.error != null) "Upload failed: ${u.error}" else "Uploading ${(u.progress * 100).toInt()}%")
-            if (u.error != null) TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
-        }
-        if (i.mediaList.isEmpty()) Muted("No photos yet. A photo of the label or serial plate helps later.")
-        else MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id, group = i.mediaList)) }
+            Box {
+                ActionIcon("Add a checklist, login or configuration", Icons.Outlined.Add) { adding = true }
+                DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
+                    DropdownMenuItem(text = { Text("A checklist") }, leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
+                        onClick = { adding = false; tab = 0; pickingTemplate = true })
+                    if (i.logins != null) DropdownMenuItem(text = { Text("A login or password") }, leadingIcon = { Icon(Icons.Outlined.Key, null) },
+                        onClick = { adding = false; tab = 0; addLogin++ })
+                    if (i.configs != null) DropdownMenuItem(text = { Text("A configuration") }, leadingIcon = { Icon(Icons.Outlined.SettingsApplications, null) },
+                        onClick = { adding = false; tab = 0; addingConfig = true })
+                }
+            }
+        } else HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-        // Device configurations
-        i.configs?.let { configs ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Configurations", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                if (canEdit) TextButton(onClick = { addingConfig = true }) { Text("+ Add") }
-            }
-            if (configs.isEmpty()) Muted("Settings, backups or config files for this device, with every version kept.")
-            configs.forEach { cfg ->
-                ListItem(
-                    headlineContent = { Text(cfg.name) },
-                    supportingContent = { Text("Version ${cfg.version}" + (if (cfg.kind == "file") " · ${cfg.filename}" else "") +
-                        " · ${cfg.by} · ${shortTime(cfg.createdAt)}") },
-                    modifier = Modifier.clickable { open(Sub.Config(i.id, cfg.name)) },
-                )
-            }
+        val files = i.documents.size + i.mediaList.size
+        SecondaryTabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("Details") })
+            Tab(tab == 1, { tab = 1 }, text = { Text("Files" + if (files > 0) " ($files)" else "") })
+            Tab(tab == 2, { tab = 2 }, text = { Text("History") })
         }
 
-        Text("History", style = MaterialTheme.typography.titleSmall)
-        i.history.forEach { h ->
-            Column(Modifier.padding(vertical = 2.dp)) {
-                Text(historyLine(meta, h.action, h.details))
-                Muted("${h.by} · ${shortTime(h.at)}")
+        when (tab) {
+            0 -> {
+                // Only what's filled in
+                val details = buildList {
+                    if (i.manufacturer.isNotBlank()) add("Manufacturer" to i.manufacturer)
+                    if (i.model.isNotBlank()) add("Model" to i.model)
+                    if (i.partNumber.isNotBlank()) add("Part number" to i.partNumber)
+                    i.serial?.let { add("Serial number" to it) }
+                    meta?.category(i.category?.id)?.fields?.forEach { f ->
+                        i.fields[f.key]?.jsonPrimitive?.contentOrNull?.let { v ->
+                            add(f.label to (if (f.type == "yes_no") (if (v == "true") "Yes" else "No") else v) + if (f.unit.isNotBlank()) " ${f.unit}" else "")
+                        }
+                    }
+                    i.lowStock?.let { add("Low stock below" to "${it.toString().removeSuffix(".0")} ${i.unit}") }
+                    i.installedAt?.let { add("Installed on" to shortTime(it)) }
+                }
+                if (details.isNotEmpty()) SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        details.forEach { (k, v) ->
+                            Row { Text(k, Modifier.width(130.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); Text(v) }
+                        }
+                    }
+                }
+                if (i.notes.isNotBlank()) Text(i.notes)
+
+                if (i.checklists.isNotEmpty()) Text("Checklists", style = MaterialTheme.typography.titleSmall)
+                i.checklists.forEach { r ->
+                    ListItem(
+                        headlineContent = { Text(r.name) },
+                        supportingContent = { Text(if (r.status == "done") "Done · ${shortTime(r.completedAt)}" else "${r.answered} of ${r.total} answered") },
+                        leadingContent = { Icon(if (r.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Checklist, null,
+                            tint = if (r.status == "done") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        modifier = Modifier.clickable { open(Sub.Run(r.id)) },
+                    )
+                }
+
+                LoginsSection(app, i, canEdit, addLogin) { reload++ }
+
+                i.configs?.takeIf { it.isNotEmpty() }?.let { configs ->
+                    Text("Configurations", style = MaterialTheme.typography.titleSmall)
+                    configs.forEach { cfg ->
+                        ListItem(
+                            headlineContent = { Text(cfg.name) },
+                            supportingContent = { Text("Version ${cfg.version}" + (if (cfg.kind == "file") " · ${cfg.filename}" else "") +
+                                " · ${cfg.by} · ${shortTime(cfg.createdAt)}") },
+                            modifier = Modifier.clickable { open(Sub.Config(i.id, cfg.name)) },
+                        )
+                    }
+                }
+                if (details.isEmpty() && i.notes.isBlank() && i.checklists.isEmpty() && i.logins.isNullOrEmpty() && i.configs.isNullOrEmpty())
+                    Muted(if (canEdit) "Nothing more yet. Add details with the pencil, or a checklist, login or configuration with +."
+                        else "Nothing more yet.")
             }
-        }
-        if (canDelete) {
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            TextButton(onClick = { deleting = true }) { Text("Delete item", color = MaterialTheme.colorScheme.error) }
+            1 -> {
+                uploads.filter { it.ticketId == id }.forEach { u ->
+                    Muted(if (u.error != null) "Upload failed: ${u.error}" else "Uploading ${(u.progress * 100).toInt()}%")
+                    if (u.error != null) TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
+                }
+                DocumentsSection(app, i, canEdit, open, addDocument) { reload++ }
+                if (i.mediaList.isNotEmpty()) {
+                    if (i.documents.isNotEmpty()) Text("Photos and videos", style = MaterialTheme.typography.titleSmall)
+                    MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id, group = i.mediaList)) }
+                }
+                if (files == 0) Muted(if (canEdit) "No photos or documents yet. A photo of the label or serial plate helps later; " +
+                    "add one with the paperclip." else "No photos or documents yet.")
+            }
+            else -> i.history.forEach { h ->
+                Column(Modifier.padding(vertical = 2.dp)) {
+                    Row {
+                        Text(h.by, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        Text(shortTime(h.at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(historyLine(meta, h.action, h.details))
+                }
+            }
         }
         Spacer(Modifier.heightIn(min = 24.dp))
     }

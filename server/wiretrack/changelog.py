@@ -5,6 +5,20 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.13.0",
+        "title": "The whole app, tidier",
+        "items": [
+            "Inventory items look like tickets: what it is and where at the top, a row of icons (to a ticket, "
+            "installed, move, status, a paperclip for photos and documents, + for checklists, logins and "
+            "configurations), then Details, Files and History tabs. Empty sections no longer show.",
+            "Sites open to read: name, address, customer and phone at the top, icons for directions, calling and a "
+            "new ticket, then the tickets there with their status. The pencil changes the site; delete is under ⋮.",
+            "Time: the timer and today's and this week's totals in one card, with a play and stop icon.",
+            "Plan: show done and change order are icons at the top. More is grouped into Work, You, Admin and App.",
+            "Less explaining text throughout.",
+        ],
+    },
+    {
         "version": "0.12.0",
         "title": "Everything on the phone",
         "items": [

@@ -105,8 +105,7 @@ fun JobCardScreen(app: WireTrackApp, ticketId: String, number: String, open: (Su
     }) {
         ErrorBox(error)
         val d = data ?: return@Page Loading()
-        Muted("Change anything before the PDF is made. It's kept with the ticket, so next time it starts from here. " +
-            "Reset goes back to the ticket as it is.")
+        Muted("Changes stay with the ticket. Reset goes back to the ticket as it is.")
         Field(title, { title = it }, "Title on the report", supporting = "The PDF is named after it")
         LongTextField(description, { description = it }, label = "Description", minLines = 2)
         LongTextField(summary, { summary = it }, label = "Work carried out (optional)", minLines = 2)

@@ -531,7 +531,7 @@ fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdd
                         FilterChip(false, { text = text.dropLast(typing.length) + p.username + " " }, { Text("@${p.username}") })
                     }
                 }
-                Muted("Only people using WireTrack see internal notes. Anyone you @mention is told and follows the ticket.")
+                Muted("@name tells someone.")
             }
         },
         confirmButton = {
@@ -630,7 +630,7 @@ fun InboxScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     }) {
         ErrorBox(error)
         val list = items ?: return@Page Loading()
-        if (list.isEmpty()) Muted("Nothing here yet. Tickets sent or assigned to you, @mentions, and changes on tickets you follow show up here.")
+        if (list.isEmpty()) Muted("Nothing here yet.")
         list.forEach { n ->
             Surface(color = if (n.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer,
                 shape = MaterialTheme.shapes.medium, onClick = {

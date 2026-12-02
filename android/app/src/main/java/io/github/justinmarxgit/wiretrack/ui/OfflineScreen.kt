@@ -58,7 +58,7 @@ fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
 
         if (problems.isNotEmpty()) {
             Text("Couldn't be saved", style = MaterialTheme.typography.titleSmall)
-            Muted("The server refused these when they were sent, for example because the ticket was deleted meanwhile.")
+            Muted("The server refused these, e.g. the ticket was deleted meanwhile.")
             problems.forEach { p ->
                 ListItem(headlineContent = { Text(p.label) }, supportingContent = { Text(p.message) },
                     trailingContent = { TextButton(onClick = { app.offline.dismissProblem(p) }) { Text("OK") } })

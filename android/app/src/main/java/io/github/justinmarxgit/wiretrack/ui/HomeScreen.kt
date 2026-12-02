@@ -302,34 +302,36 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
                 leadingContent = { Icon(Icons.Outlined.Person, null, Modifier.size(32.dp)) },
             )
             HorizontalDivider()
-            MenuRow("Two-step sign-in", if (me.totpEnabled) "On · ${me.recoveryCodesLeft} recovery codes left" else "Off",
-                Icons.Outlined.Key) { if (!me.totpEnabled) open(Sub.TwoFactor) }
-            if (me.hasPassword) MenuRow("Change password", null, Icons.Outlined.Password) { open(Sub.Password) }
-            MenuRow("Signed-in devices", "Phones and browsers using your account", Icons.Outlined.Devices) { open(Sub.Devices) }
-            if (me.can("inventory.view")) MenuRow("Checklists", "Templates for inverters, DB boards and more",
-                Icons.Outlined.Checklist) { open(Sub.Templates) }
-            MenuRow("Look and layout", "Colours, text size, tabs, gloves mode", Icons.Outlined.Palette) { open(Sub.Look) }
+            // Grouped, with a line under a row only when it says something (on/off, waiting, an update)
+            MenuHeading("Work")
+            MenuRow("Inbox", null, Icons.Outlined.Notifications) { open(Sub.Inbox) }
+            if (me.can("inventory.view")) MenuRow("Checklists", null, Icons.Outlined.Checklist) { open(Sub.Templates) }
+            if (me.can("templates.edit")) MenuRow("Ticket templates", null, Icons.Outlined.ContentCopy) { open(Sub.TicketTemplates) }
+            if (me.can("tickets.create")) MenuRow("Recurring tickets", null, Icons.Outlined.EventRepeat) { open(Sub.Recurring) }
             if (me.can("time.track")) MenuRow("Time on site", if (app.tracker.enabled.collectAsState().value) "On" else "Off",
                 Icons.Outlined.LocationOn) { open(Sub.TimeOnSite) }
             MenuRow("Working offline", app.offline.outbox.collectAsState().value.size.let {
-                if (it > 0) "$it change${if (it == 1) "" else "s"} waiting to send" else "Saved on this phone, sent when online"
+                if (it > 0) "$it change${if (it == 1) "" else "s"} waiting to send" else null
             }, Icons.Outlined.CloudOff) { open(Sub.Offline) }
-            MenuRow("Inbox", "Tickets sent to you, @mentions, reminders", Icons.Outlined.Notifications) { open(Sub.Inbox) }
-            MenuRow("Notifications", "What you're told about, quiet hours, pause", Icons.Outlined.Tune) { open(Sub.Notifications) }
-            if (me.can("templates.edit")) MenuRow("Ticket templates", "Common jobs to start new tickets from",
-                Icons.Outlined.ContentCopy) { open(Sub.TicketTemplates) }
-            if (me.can("tickets.create")) MenuRow("Recurring tickets", "Made automatically, e.g. yearly inspections",
-                Icons.Outlined.EventRepeat) { open(Sub.Recurring) }
-            if (me.can("users.manage") || me.can("settings.manage")) HorizontalDivider()
-            if (me.can("users.manage")) MenuRow("Users", "Accounts and roles", Icons.Outlined.Group) { open(Sub.Users) }
+
+            MenuHeading("You")
+            MenuRow("Notifications", null, Icons.Outlined.Tune) { open(Sub.Notifications) }
+            MenuRow("Look and layout", null, Icons.Outlined.Palette) { open(Sub.Look) }
+            MenuRow("Two-step sign-in", if (me.totpEnabled) "On · ${me.recoveryCodesLeft} recovery codes left" else "Off",
+                Icons.Outlined.Key) { if (!me.totpEnabled) open(Sub.TwoFactor) }
+            if (me.hasPassword) MenuRow("Change password", null, Icons.Outlined.Password) { open(Sub.Password) }
+            MenuRow("Signed-in devices", null, Icons.Outlined.Devices) { open(Sub.Devices) }
+
+            if (me.can("users.manage") || me.can("settings.manage")) MenuHeading("Admin")
+            if (me.can("users.manage")) MenuRow("Users", null, Icons.Outlined.Group) { open(Sub.Users) }
             if (me.can("settings.manage")) {
-                MenuRow("Ticket statuses", "Add, rename, colour and order statuses", Icons.AutoMirrored.Outlined.Label) { open(Sub.Statuses) }
-                MenuRow("Queues", "Team queues, like Accounts to invoice", Icons.Outlined.MoveToInbox) { open(Sub.Queues) }
-                MenuRow("Workflow", "How tickets move: rules and limits per status", Icons.Outlined.AccountTree) { open(Sub.Workflow) }
-                MenuRow("Job report details", "Your company on job reports", Icons.Outlined.Description) { open(Sub.ReportDetails) }
+                MenuRow("Ticket statuses", null, Icons.AutoMirrored.Outlined.Label) { open(Sub.Statuses) }
+                MenuRow("Queues", null, Icons.Outlined.MoveToInbox) { open(Sub.Queues) }
+                MenuRow("Workflow", null, Icons.Outlined.AccountTree) { open(Sub.Workflow) }
+                MenuRow("Job report details", null, Icons.Outlined.Description) { open(Sub.ReportDetails) }
             }
         }
-        HorizontalDivider()
+        MenuHeading("App")
         MenuRow("Server", app.session.serverUrl ?: "", Icons.Outlined.Dns) { open(Sub.Server) }
         if (app.appUpdates.enabled) {
             MenuRow("App updates", appUpdate?.let { "Version ${it.name.ifBlank { it.tag }} is available" }
@@ -355,6 +357,12 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
         Text("WireTrack ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
     }
+}
+
+@Composable
+private fun MenuHeading(text: String) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
 }
 
 @Composable

@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
@@ -106,26 +108,34 @@ private fun Todo.whenText(): String? = listOfNotNull(startTime, durationMin?.let
 @Composable
 fun PlanTab(app: WireTrackApp, open: (Sub) -> Unit) {
     var calendar by rememberSaveable { mutableStateOf(false) }
+    var showDone by rememberSaveable { mutableStateOf(false) }
+    var ordering by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(!calendar, { calendar = false }, { Text("To-do list") })
             Spacer(Modifier.size(8.dp))
             FilterChip(calendar, { calendar = true }, { Text("Calendar") })
             Spacer(Modifier.weight(1f))
+            if (!calendar) {
+                androidx.compose.material3.IconToggleButton(showDone, { showDone = it }) {
+                    Icon(Icons.Outlined.TaskAlt, if (showDone) "Hide done" else "Show done")
+                }
+                androidx.compose.material3.IconToggleButton(ordering, { ordering = it }) {
+                    Icon(Icons.Outlined.SwapVert, if (ordering) "Done ordering" else "Change order")
+                }
+            }
             IconButton(onClick = { open(Sub.PlanSettings) }) { Icon(Icons.Outlined.Settings, "Reminders") }
         }
-        if (calendar) CalendarView(app, open) else TodoList(app, open)
+        if (calendar) CalendarView(app, open) else TodoList(app, open, showDone, ordering)
     }
 }
 
 @Composable
-private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit) {
+private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit, showDone: Boolean, ordering: Boolean) {
     val scope = rememberCoroutineScope()
     var todos by rememberCached<List<Todo>>("todos")
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    var showDone by rememberSaveable { mutableStateOf(false) }
-    var ordering by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Todo?>(null) }
     var adding by remember { mutableStateOf(false) }
     val sent by app.offline.sent.collectAsState()
@@ -158,15 +168,10 @@ private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit) {
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(showDone, { showDone = !showDone }, { Text("Show done") })
-                Spacer(Modifier.size(8.dp))
-                FilterChip(ordering, { ordering = !ordering }, { Text("Change order") })
-            }
             ErrorBox(error)
             val list = todos ?: return@Column Loading()
             val shown = list.filter { showDone || !it.done }
-            if (shown.isEmpty()) Muted("Nothing planned. Tap Add to-do: what needs doing, where, for which ticket, and when.")
+            if (shown.isEmpty()) Muted("Nothing planned.")
             val today = LocalDate.now().toString()
             // Undone ones from earlier days come first, then today onward, then the ones without a day
             shown.groupBy { t -> t.day?.let { if (it < today && !t.done) "0" else it } ?: "z" }.toSortedMap().forEach { (key, items) ->
@@ -417,7 +422,7 @@ fun PlanSettingsScreen(app: WireTrackApp, onBack: () -> Unit) {
                     android.net.Uri.parse("package:" + context.packageName)))
             }) { Text("Allow alarms and reminders") }
         }
-        Muted("These follow you to every phone you sign in on. They work without signal: the phone keeps your plan.")
+        
     }
 }
 

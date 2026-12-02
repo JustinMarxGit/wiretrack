@@ -1,0 +1,3 @@
+• Items and sites look like tickets: a header card, a row of icons, and tabs
+• Sites open to read; the pencil changes them
+• Tidier Time, Plan and More tabs, with less text everywhere
