@@ -99,13 +99,13 @@ class Api(private val session: Session, val offline: Offline? = null) {
         (base ?: session.serverUrl ?: throw IllegalStateException("No server set")).trimEnd('/') + path
 
     suspend fun call(method: String, path: String, body: JsonElement? = null, base: String? = null,
-                     auth: Boolean = true): String = withContext(Dispatchers.IO) {
+                     auth: Boolean = true, save: Boolean = true): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url(path, base)).header("Accept", "application/json")
         if (!auth) builder.header("X-No-Auth", "1")
         val payload = body?.toString()?.toRequestBody(jsonType)
         builder.method(method, payload ?: if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody(jsonType) else null)
         // Answers are kept for offline use (not ones from a server that isn't set up yet)
-        val keep = method == "GET" && auth && base == null
+        val keep = method == "GET" && auth && base == null && save
         try {
             client.newCall(builder.build()).execute().use { r ->
                 val text = r.body.string()
@@ -123,6 +123,8 @@ class Api(private val session: Session, val offline: Offline? = null) {
             }
         } catch (e: IOException) {
             if (base == null) offline?.markOnline(false)
+            // No signal: the synced copy on the phone answers what it can, the saved copy of this request the rest
+            if (keep) offline?.answers?.answer(path)?.let { return@withContext it }
             if (keep) offline?.saved(path)?.let { return@withContext it }
             throw OfflineException(e)
         }

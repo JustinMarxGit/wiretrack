@@ -184,6 +184,7 @@ class AlertsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result {
         val app = applicationContext as WireTrackApp
         app.alerts.check(notify = true)
+        runCatching { app.sync.run() }  // so the phone's copy is current even if the app isn't opened
         app.planAlarms.refresh().join()  // keeps plan reminders right after changes made on another phone
         return Result.success()
     }

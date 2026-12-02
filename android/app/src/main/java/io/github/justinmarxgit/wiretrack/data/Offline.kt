@@ -108,6 +108,12 @@ class Offline(private val context: Context) {
 
     fun saved(path: String): String? = runCatching { keyFile(path).takeIf { it.exists() }?.readText() }.getOrNull()
 
+    /** Answers from the synced copy (set by the app) */
+    var answers: LocalAnswers? = null
+
+    /** The delta sync, run after the small lists are fetched (set by the app) */
+    var sync: (suspend () -> Unit)? = null
+
     fun markSynced() {
         val t = System.currentTimeMillis()
         _lastSync.value = t
@@ -179,16 +185,11 @@ class Offline(private val context: Context) {
         try {
             runCatching {
                 api.me(); api.meta(); api.people(); api.sites(); api.prefs()
-                val open = api.tickets(open = true)
-                api.tickets(open = null)
-                open.take(200).forEach { runCatching { api.ticket(it.id) } }
-                if (canInventory) {
-                    api.inventoryMeta()
-                    val items = api.items(emptyMap())
-                    api.templates()
-                    items.take(300).forEach { runCatching { api.item(it.id) } }
-                }
-                if (canTime) { api.timeEntries(); api.timer() }
+                api.tickets(open = true)
+                if (canInventory) { api.inventoryMeta(); api.templates() }
+                if (canTime) api.timer()
+                // Every ticket, item, site, time entry and to-do: only what changed since last time
+                sync?.invoke()
                 markSynced()
             }
         } finally {

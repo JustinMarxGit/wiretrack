@@ -5,6 +5,18 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.12.0",
+        "title": "Everything on the phone",
+        "items": [
+            "Every ticket (with its notes, photos list and history), site, inventory entry, time entry and to-do "
+            "you can see is kept on the phone, not only the ones you opened recently. Without signal they all open, "
+            "and search and filters work on the phone.",
+            "Only what changed is fetched: when the app opens, every 15 minutes while it's open, in the background "
+            "now and then, and when the connection comes back. Tickets you can no longer see are removed.",
+            "More → Working offline shows when it last synced and what's on the phone, with Sync now.",
+        ],
+    },
+    {
         "version": "0.11.0",
         "title": "No ticket left behind, uploads that finish, smarter rules",
         "items": [

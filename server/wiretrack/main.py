@@ -23,6 +23,7 @@ from .api import (
     plan,
     prefs,
     queues,
+    sync,
     system,
     templates,
     time,
@@ -76,7 +77,7 @@ def create_app() -> FastAPI:
                   redoc_url=None, openapi_url="/api/openapi.json")
     for r in (home.router, auth_routes.router, me.router, admin.router, work.router, media.router,
               system.router, inventory.router, checklists.router, time.router, prefs.router, web.router,
-              collab.router, inbox.router, templates.router, plan.router, queues.router):
+              collab.router, inbox.router, templates.router, plan.router, queues.router, sync.router):
         app.include_router(r)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 

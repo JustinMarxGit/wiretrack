@@ -32,15 +32,20 @@ fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
     val outbox by app.offline.outbox.collectAsState()
     val problems by app.offline.problems.collectAsState()
     val lastSync by app.offline.lastSync.collectAsState()
+    val syncing by app.sync.running.collectAsState()
+    val counts = androidx.compose.runtime.remember(lastSync, syncing) { app.sync.counts() }
     Page("Working offline", onBack = onBack) {
         NoteBox(if (online) "Connected to the server." else "No connection to the server. You can keep working: " +
             "changes wait on this phone and are sent when the connection is back.")
         Text("Tickets, sites, the inventory and checklists are kept on this phone so they open without signal. " +
             "Without signal you can add tickets and notes, change a ticket's status, fill in checklists and log time.")
-        Muted("Downloaded for offline: ${whenText(lastSync)}. It refreshes every 15 minutes while the app is open.")
-        SecondButton("Download everything now", onClick = {
+        Muted("Last synced: ${whenText(lastSync)}. Only what changed is fetched, every 15 minutes while the app is open " +
+            "and in the background now and then.")
+        Text("On this phone: ${counts["ticket"]} tickets, ${counts["site"]} sites, ${counts["item"]} inventory entries, " +
+            "${counts["time"]} time entries, ${counts["todo"]} to-dos.")
+        SecondButton(if (syncing) "Syncing…" else "Sync now", onClick = {
             app.offline.prefetch(app.api, me?.can("inventory.view") == true, me?.can("time.track") == true)
-        }, enabled = online)
+        }, enabled = online && !syncing)
 
         Text("Waiting to send (${outbox.size})", style = MaterialTheme.typography.titleSmall)
         if (outbox.isEmpty()) Muted("Nothing waiting.")

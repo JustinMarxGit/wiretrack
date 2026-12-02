@@ -19,6 +19,8 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
     val offline by lazy { Offline(this) }
     val api by lazy { Api(session, offline) }
     val uploads by lazy { Uploads(this, api) }
+    val localStore by lazy { io.github.justinmarxgit.wiretrack.data.LocalStore(this) }
+    val sync by lazy { io.github.justinmarxgit.wiretrack.data.Sync(api, localStore) }
     val looks by lazy { Looks(this) { api } }
     val tracker by lazy { SiteTracker(this) }
     val alerts by lazy { io.github.justinmarxgit.wiretrack.data.Alerts(this) }
@@ -47,6 +49,7 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
             alerts.signedOut()
             planAlarms.signedOut()
             uploads.clear()
+            sync.clear()
             io.github.justinmarxgit.wiretrack.data.Drafts.clearAll()
             io.github.justinmarxgit.wiretrack.ui.ScreenCache.clear()
         }
@@ -58,6 +61,8 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
                 tracker.flush()
             }
         }
+        offline.answers = io.github.justinmarxgit.wiretrack.data.LocalAnswers(localStore, api.json)
+        offline.sync = { runCatching { sync.run() } }
         offline.watchNetwork()
         looks.onPlanChanged = { planAlarms.schedule() }
         tracker.resume()
