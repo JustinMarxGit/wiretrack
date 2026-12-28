@@ -41,6 +41,19 @@ def user_permissions(user: User) -> frozenset[str]:
     return frozenset(permissions.clean(user.role.permissions))
 
 
+def restrictions_for(s: Session, user: User) -> list[str]:
+    """What someone signed in with a password has to do before they can go on."""
+    from . import settings
+    out = []
+    if user.must_change_password:
+        out.append("password_change")
+    rule = settings.get(s, "sign_in")
+    needs_2fa = user.role.require_2fa or (user.is_global_admin and rule["local_login"] == "admin_only")
+    if needs_2fa and not user.totp_enabled:
+        out.append("mfa_setup")
+    return out
+
+
 # Devices and tokens -------------------------------------------------------------------
 
 def _mint(s: Session, device: Device) -> dict:
@@ -54,6 +67,7 @@ def _mint(s: Session, device: Device) -> dict:
         "token_type": "Bearer",
         "expires_in": int(ACCESS_TTL.total_seconds()),
         "device_id": str(device.id),
+        "user_id": str(device.user_id),
         "restrictions": list(device.restrictions),
     }
 
@@ -94,7 +108,7 @@ def revoke_all(s: Session, user: User, reason: str, keep: Device | None = None, 
     return n
 
 
-def refresh(s: Session, refresh_token: str, ip: str) -> dict:
+def refresh(s: Session, refresh_token: str, ip: str, keeps_unsent: bool = False) -> dict:
     from . import oidc
     h = security.token_hash(refresh_token or "")
     tok = s.get(Token, h, with_for_update=True)
@@ -124,6 +138,10 @@ def refresh(s: Session, refresh_token: str, ip: str) -> dict:
             audit.record(s, "sso_recheck_failed", actor=user, success=False, ip=ip, device=device.name, reason=problem)
             s.commit()
             raise _revoked(device)
+    elif keeps_unsent or device.platform == "web":
+        # A role that has started to require two-step sign-in applies to phones already signed in, too. Not to apps
+        # before 0.14: they throw away work that waited for signal when it's refused, so for them it's the next sign-in
+        device.restrictions = restrictions_for(s, user)
     tok.used_at = now()
     device.last_seen_at = now()
     device.last_ip = ip

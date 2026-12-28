@@ -12,6 +12,7 @@ BUILTINS = {"name", "manufacturer", "model", "serial", "status", "category"}
 MAX_DEPTH = 8
 MAX_REPEAT = 50
 MAX_BLOCKS = 500
+MAX_ROWS = 5000  # repeats inside repeats multiply: 50 x 50 x 50 would be 125,000 rows
 _NUMBER = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
 
@@ -255,8 +256,13 @@ def evaluate(template: dict, item: dict, answers: dict) -> dict:
     ctx = _Context(item, answers)
     rows: list[dict] = []
 
+    def full() -> bool:
+        return len(rows) >= MAX_ROWS
+
     def walk(blocks, rounds: tuple, depth: int):
         for b in blocks or []:
+            if full():
+                return
             kind = b.get("type")
             if kind == "heading":
                 rows.append({"kind": "heading", "key": key_for(b["id"], rounds), "block": b["id"], "depth": depth,
@@ -274,8 +280,10 @@ def evaluate(template: dict, item: dict, answers: dict) -> dict:
                     walk(b.get("else"), rounds, depth)
             elif kind == "repeat":
                 n = _as_number(ctx.operand(b.get("times") or {}, rounds))
-                times = max(0, min(MAX_REPEAT, int(n))) if n is not None else 0
+                times = int(max(0, min(MAX_REPEAT, n))) if n is not None else 0
                 for r in range(1, times + 1):
+                    if full():
+                        return
                     rows.append({"kind": "round", "key": key_for(b["id"], rounds + (r,)), "block": b["id"],
                                  "depth": depth, "label": f"{b.get('label', '')} {r}".strip()})
                     walk(b.get("blocks"), rounds + (r,), depth + 1)
@@ -288,7 +296,7 @@ def evaluate(template: dict, item: dict, answers: dict) -> dict:
     return {
         "rows": rows,
         "visible": [r["key"] for r in steps],
-        "complete": len(done) == len(required),
+        "complete": len(done) == len(required) and not full(),
         "answered": len(answered),
         "total": len(steps),
     }

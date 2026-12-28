@@ -1,10 +1,13 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -14,6 +17,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,6 +37,8 @@ fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
     val online by app.offline.online.collectAsState()
     val outbox by app.offline.outbox.collectAsState()
     val problems by app.offline.problems.collectAsState()
+    val held by app.offline.held.collectAsState()
+    var deleteHeld by remember { mutableStateOf(false) }
     val lastSync by app.offline.lastSync.collectAsState()
     val syncing by app.sync.running.collectAsState()
     val counts = androidx.compose.runtime.remember(lastSync, syncing) { app.sync.counts() }
@@ -58,12 +66,35 @@ fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
 
         if (problems.isNotEmpty()) {
             Text("Couldn't be saved", style = MaterialTheme.typography.titleSmall)
-            Muted("The server refused these, e.g. the ticket was deleted meanwhile.")
+            Muted("The server refused these, e.g. the ticket was deleted meanwhile. Hold the text to copy it.")
             problems.forEach { p ->
-                ListItem(headlineContent = { Text(p.label) }, supportingContent = { Text(p.message) },
-                    trailingContent = { TextButton(onClick = { app.offline.dismissProblem(p) }) { Text("OK") } })
+                ListItem(headlineContent = { Text(p.label) },
+                    supportingContent = {
+                        Column {
+                            Text(p.message)
+                            p.change?.text?.takeIf { it.isNotBlank() }?.let { SelectionContainer { Text(it) } }
+                            Row {
+                                if (p.change != null) TextButton(onClick = { app.offline.retry(p); app.offline.flush(app.api) }) {
+                                    Text("Try again") }
+                                TextButton(onClick = { app.offline.dismissProblem(p) }) { Text("Delete") }
+                            }
+                        }
+                    })
             }
         }
+
+        if (held > 0) {
+            Text("From someone else", style = MaterialTheme.typography.titleSmall)
+            Muted("$held change${if (held == 1) "" else "s"} by someone who was signed in on this phone before. " +
+                "They're sent when that person signs in here again.")
+            SecondButton("Delete them", onClick = { deleteHeld = true })
+        }
+        if (deleteHeld) AlertDialog(onDismissRequest = { deleteHeld = false },
+            title = { Text("Delete someone else's changes?") },
+            text = { Text("They were never sent to the server, so they can't be brought back.") },
+            confirmButton = { TextButton(onClick = { deleteHeld = false; app.offline.forgetHeld() }) {
+                Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleteHeld = false }) { Text("Keep them") } })
     }
 }
 

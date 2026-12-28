@@ -141,6 +141,19 @@ def lock_seconds(failures: int) -> int:
     return min(60 * 2 ** (failures - 5), 3600)
 
 
+def network_of(ip: str) -> str:
+    """One IPv6 connection has a whole /64 to pick addresses from, so those count as one; anything else is itself."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if addr.version == 4:
+        return ip
+    if addr.ipv4_mapped:
+        return str(addr.ipv4_mapped)
+    return str(ipaddress.ip_network((addr.packed[:8] + bytes(8), 64)))
+
+
 class RateLimiter:
     """Sliding-window counter per key (an IP address), in memory. Enough for one server process."""
 
@@ -152,6 +165,7 @@ class RateLimiter:
     def hit(self, key: str, now: float | None = None) -> bool:
         """Records an attempt; False when the key is over its limit."""
         now = time.monotonic() if now is None else now
+        key = network_of(key)
         with self._lock:
             q = self._hits.setdefault(key, deque())
             while q and q[0] <= now - self.window:

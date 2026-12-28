@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from .. import audit, config
 from ..auth import CurrentCaller, client_ip, requires
 from ..errors import ApiError
+from .media import is_mounted
 
 router = APIRouter(prefix="/api/system")
 
@@ -54,7 +55,8 @@ def latest_release(force: bool = False) -> dict | None:
             return None
         data = r.json()
         apk = next((a for a in data.get("assets", []) if a.get("name", "").endswith(".apk")), None)
-        value = {"tag": data.get("tag_name", ""), "name": data.get("name", ""), "notes": data.get("body", "")[:4000],
+        value = {"tag": data.get("tag_name", ""), "name": data.get("name", ""),
+                 "notes": (data.get("body") or "")[:4000],
                  "url": data.get("html_url", ""), "published_at": data.get("published_at"),
                  "apk_url": apk.get("browser_download_url") if apk else None}
     except (httpx.HTTPError, ValueError):
@@ -161,7 +163,7 @@ def _place(path, kind: str, source: str) -> dict:
             os.listdir(mount)  # wakes the automount
         except OSError:
             pass
-        info["connected"] = os.path.ismount(mount)
+        info["connected"] = is_mounted(mount)
     try:
         info["writable"] = os.access(path, os.W_OK)
         u = shutil.disk_usage(path)

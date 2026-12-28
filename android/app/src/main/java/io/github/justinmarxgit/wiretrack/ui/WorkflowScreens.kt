@@ -215,10 +215,7 @@ private fun QueueEditDialog(app: WireTrackApp, q: QueueInfo?, people: List<Perso
                 Text("Colour", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QUEUE_SWATCHES.forEach { c ->
-                        Box(Modifier.size(32.dp).background(hexColor(c), CircleShape).clickable { color = c },
-                            contentAlignment = Alignment.Center) {
-                            if (c.equals(color, true)) Text("✓", color = androidx.compose.ui.graphics.Color.White)
-                        }
+                        Swatch(c, c.equals(color, true)) { color = c }
                     }
                 }
                 Text("Who's in it", style = MaterialTheme.typography.titleSmall)

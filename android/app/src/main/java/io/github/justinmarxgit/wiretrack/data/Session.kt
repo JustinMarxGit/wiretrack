@@ -5,6 +5,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** How a session ended, which decides what stays on the phone. */
+enum class SignedOut {
+    /** The server ended it, or it ran out: unsent work stays for when the same person signs in again */
+    ENDED,
+    /** The person signed out here: everything of theirs goes */
+    LEFT,
+    /** An admin asked for this phone to be cleared: everything goes */
+    WIPED,
+}
+
 /** Where the server is and who is signed in on this phone. */
 class Session(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
@@ -19,12 +29,14 @@ class Session(context: Context) {
         val restrictions: List<String> = emptyList(),
         /** Why the last session ended, shown on the sign-in screen once. */
         val endedBecause: String? = null,
+        val account: String? = null,
     )
 
     private fun load() = State(
         serverUrl = prefs.getString("server", null),
         signedIn = secure.get("refresh") != null,
         restrictions = prefs.getString("restrictions", "")!!.split(",").filter { it.isNotBlank() },
+        account = prefs.getString("account", null),
     )
 
     val serverUrl get() = _state.value.serverUrl
@@ -36,16 +48,41 @@ class Session(context: Context) {
         _state.value = _state.value.copy(serverUrl = url)
     }
 
+    /**
+     * Whose work is on this phone: the person's id (never the same on two servers, and it stays the same when a server
+     * gets another address). It stays after a session ended by itself, so work
+     * that wasn't sent yet goes out when the same person is back, and never under someone else's name.
+     */
+    val account: String? get() = prefs.getString("account", null)
+
+    /** Set by the app: who it is, or null while an older server hasn't said yet. [other]: someone else than last time. */
+    var onAccount: ((account: String?, other: Boolean) -> Unit)? = null
+
+    fun setAccount(userId: String) {
+        val now = userId
+        if (now == account) return
+        val last = account ?: prefs.getString("last_account", null)
+        prefs.edit().putString("account", now).remove("last_account").commit()
+        onAccount?.invoke(now, last != null && last != now)
+        _state.value = _state.value.copy(account = now)
+    }
+
     fun signedIn(result: LoginResult) {
-        secure.put("access", result.accessToken)
-        secure.put("refresh", result.refreshToken)
+        // Servers before 0.14 don't say who signed in; until /api/me does, nothing that was waiting is sent
+        if (result.userId != null) setAccount(result.userId)
+        else account?.let {
+            prefs.edit().putString("last_account", it).remove("account").commit()
+            onAccount?.invoke(null, false)
+            _state.value = _state.value.copy(account = null)
+        }
+        secure.putAll("access" to result.accessToken, "refresh" to result.refreshToken)
         setRestrictions(result.restrictions)
         _state.value = _state.value.copy(signedIn = true, restrictions = result.restrictions, endedBecause = null)
     }
 
     fun tokensRefreshed(access: String, refresh: String, restrictions: List<String>) {
-        secure.put("access", access)
-        secure.put("refresh", refresh)
+        // Written before going on: the old refresh token is used up, so losing this one means signing in again
+        secure.putAll("access" to access, "refresh" to refresh)
         setRestrictions(restrictions)
     }
 
@@ -54,19 +91,18 @@ class Session(context: Context) {
         if (_state.value.restrictions != restrictions) _state.value = _state.value.copy(restrictions = restrictions)
     }
 
-    /** Set by the app: removes what's kept for offline use (wipe: the outbox too). */
-    var onSignOut: ((wipe: Boolean) -> Unit)? = null
+    /** Set by the app: removes what shouldn't stay on the phone. */
+    var onSignOut: ((SignedOut) -> Unit)? = null
 
-    /** wipe: the admin asked for this phone's WireTrack data to be removed. */
-    fun signOut(reason: String? = null, wipe: Boolean = false) {
-        onSignOut?.invoke(wipe)
-        secure.put("access", null)
-        secure.put("refresh", null)
-        prefs.edit().remove("restrictions").apply()
-        if (wipe) {
-            secure.clear()
-        }
-        _state.value = _state.value.copy(signedIn = false, restrictions = emptyList(), endedBecause = reason)
+    fun signOut(reason: String? = null, how: SignedOut = SignedOut.ENDED) {
+        secure.putAll("access" to null, "refresh" to null)
+        onSignOut?.invoke(how)
+        prefs.edit().remove("restrictions").apply {
+            if (how != SignedOut.ENDED) { remove("account"); remove("last_account") }
+        }.apply()
+        if (how == SignedOut.WIPED) secure.clear()
+        _state.value = _state.value.copy(signedIn = false, restrictions = emptyList(), endedBecause = reason,
+            account = account)
     }
 
     // Single sign-on in progress (kept on disk: Android may close the app while the browser is open)

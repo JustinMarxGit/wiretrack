@@ -20,6 +20,7 @@ object Checklist {
     private val BUILTINS = setOf("name", "manufacturer", "model", "serial", "status", "category")
     const val MAX_DEPTH = 8
     private const val MAX_REPEAT = 50
+    const val MAX_ROWS = 5000  // as on the server: repeats inside repeats multiply
     private val NUMBER = Regex("""^\s*-?\d+(\.\d+)?\s*$""")
 
     data class Row(val kind: String, val key: String, val block: String, val depth: Int, val label: String,
@@ -119,6 +120,7 @@ object Checklist {
 
         fun walk(list: List<JsonObject>, rounds: List<Int>, depth: Int) {
             for (b in list) {
+                if (rows.size >= MAX_ROWS) return
                 val id = b.str("id") ?: continue
                 when (b.str("type")) {
                     "heading" -> rows += Row("heading", keyFor(id, rounds), id, depth, b.str("label") ?: "")
@@ -134,6 +136,7 @@ object Checklist {
                         val n = asNumber(ctx.operand(b["times"] as? JsonObject, rounds))
                         val times = if (n == null) 0 else n.toInt().coerceIn(0, MAX_REPEAT)
                         for (r in 1..times) {
+                            if (rows.size >= MAX_ROWS) return
                             rows += Row("round", keyFor(id, rounds + r), id, depth, "${b.str("label") ?: ""} $r".trim())
                             walk(b.list("blocks"), rounds + r, depth + 1)
                         }
@@ -147,7 +150,7 @@ object Checklist {
         return Result(
             rows = rows,
             visible = steps.map { it.key },
-            complete = required.all { !isEmpty(answers[it.key]) },
+            complete = required.all { !isEmpty(answers[it.key]) } && rows.size < MAX_ROWS,
             answered = steps.count { !isEmpty(answers[it.key]) },
             total = steps.size,
         )

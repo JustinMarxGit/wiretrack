@@ -10,9 +10,14 @@ import io.github.justinmarxgit.wiretrack.data.AppUpdates
 import io.github.justinmarxgit.wiretrack.data.Looks
 import io.github.justinmarxgit.wiretrack.data.Offline
 import io.github.justinmarxgit.wiretrack.data.SiteTracker
+import io.github.justinmarxgit.wiretrack.data.Drafts
 import io.github.justinmarxgit.wiretrack.data.Session
+import io.github.justinmarxgit.wiretrack.data.SignedOut
 import io.github.justinmarxgit.wiretrack.data.Uploads
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class WireTrackApp : Application(), SingletonImageLoader.Factory {
     val session by lazy { Session(this) }
@@ -41,17 +46,43 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        io.github.justinmarxgit.wiretrack.data.Drafts.init(this)
-        session.onSignOut = { wipe ->
-            if (wipe) offline.wipe() else offline.clearCache()
+        io.github.justinmarxgit.wiretrack.data.Drafts.use(this, session.account)
+        offline.account = { api.account }
+        session.onAccount = { account, other ->
+            Drafts.use(this, account)
+            if (account != null) { offline.claim(account); tracker.claim(account) }
+            if (other) { tracker.handOver(); clearFiles() }  // someone else's phone now
+        }
+        // Updated from 0.13 with work still waiting: it belongs to who is signed in now, also if that session turns out
+        // to have ended. The saved copy of "who am I" knows, without needing signal
+        if (session.state.value.signedIn && session.account == null) offline.saved("/api/me")?.let { me ->
+            runCatching { session.setAccount(api.json.decodeFromString<io.github.justinmarxgit.wiretrack.data.Me>(me).id) }
+        }
+        offline.publish()
+        session.onSignOut = { how ->
+            // The copy of what's on the server goes every time. What isn't there yet (changes, photos, visits, drafts)
+            // only goes when the person says so, or the phone is wiped
+            when (how) {
+                SignedOut.ENDED -> { offline.clearCache(); uploads.pause(); tracker.pause() }
+                SignedOut.LEFT -> { offline.forget(); uploads.clear(); tracker.forget() }
+                SignedOut.WIPED -> { offline.wipe(); uploads.clear(everyone = true); tracker.forget(everyone = true); Drafts.clearEveryone() }
+            }
+            if (how != SignedOut.ENDED) {
+                Drafts.clearAll()
+                clearFiles()
+            }
             looks.forget()
-            tracker.signedOut()
             alerts.signedOut()
             planAlarms.signedOut()
-            uploads.clear()
             sync.clear()
-            io.github.justinmarxgit.wiretrack.data.Drafts.clearAll()
             io.github.justinmarxgit.wiretrack.ui.ScreenCache.clear()
+        }
+        // Signed in (again): their own waiting work shows and goes out
+        kotlinx.coroutines.MainScope().launch {
+            session.state.map { api.account }.distinctUntilChanged().collect { account ->
+                offline.publish()
+                if (account != null) { uploads.resume(); offline.flush(api) }
+            }
         }
         // Back online: send what waited, retry uploads, refresh the offline copy
         offline.onReconnect = {
@@ -62,12 +93,18 @@ class WireTrackApp : Application(), SingletonImageLoader.Factory {
             }
         }
         offline.answers = io.github.justinmarxgit.wiretrack.data.LocalAnswers(localStore, api.json)
-        offline.sync = { runCatching { sync.run() } }
+        offline.sync = { sync.run() }
+        offline.onSent = { uploads.retryFailed() }
         offline.watchNetwork()
         looks.onPlanChanged = { planAlarms.schedule() }
         tracker.resume()
-        // Photos and videos still waiting from last time carry on
-        if (session.state.value.signedIn) uploads.items
+    }
+
+    /** Opened photos and PDFs. The camera's own folder is left alone: a picture may be on its way there. */
+    private fun clearFiles() {
+        cacheDir.listFiles()?.filter { it.name in setOf("media", "drawn", "upload") || it.name.startsWith("signature-") }
+            ?.forEach { it.deleteRecursively() }
+        SingletonImageLoader.get(this).run { memoryCache?.clear(); diskCache?.clear() }
     }
 
     // Thumbnails and photos load through the API client, so they carry the sign-in token

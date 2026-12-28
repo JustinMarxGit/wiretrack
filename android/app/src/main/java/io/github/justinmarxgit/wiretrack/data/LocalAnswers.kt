@@ -38,6 +38,15 @@ class LocalAnswers(private val store: LocalStore, private val json: Json) {
         }
     }
 
+    /** One ticket or item just fetched: newer than the synced copy, so it's what shows when the signal goes. */
+    fun keep(path: String, body: String) {
+        if (store.meta("synced_at") == null) return
+        val parts = path.trim('/').split('/')
+        if (parts.size != 3 || parts[2].length <= 30) return
+        val type = when (parts[1]) { "tickets" -> "ticket"; "items" -> "item"; else -> return }
+        runCatching { store.put(type, listOf(parts[2] to body)) }
+    }
+
     private fun rows(type: String): List<JsonObject> =
         store.all(type).mapNotNull { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 

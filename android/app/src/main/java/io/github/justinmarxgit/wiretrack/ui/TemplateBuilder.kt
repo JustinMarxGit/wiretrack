@@ -252,6 +252,8 @@ internal class BuilderDraft(loaded: Boolean) {
     var name by mutableStateOf("")
     var description by mutableStateOf("")
     var blocks by mutableStateOf<List<Block>>(emptyList())
+    /** As it was when it was opened, to know if there's anything to lose */
+    var opened: List<Any> = listOf("", "", emptyList<Block>())
 }
 
 internal object BuilderDrafts {
@@ -284,7 +286,8 @@ fun TemplateBuilderScreen(app: WireTrackApp, id: String?, attachTo: String?, ope
         if (id == null || loaded) return@LaunchedEffect
         try {
             val t = app.api.template(id)
-            name = t.name; description = t.description; blocks = blocksFrom(t.blocks); loaded = true
+            name = t.name; description = t.description; blocks = blocksFrom(t.blocks)
+            draft.opened = listOf(name, description, blocks); loaded = true
         } catch (e: Exception) { error = e.friendly() }
     }
 
@@ -347,7 +350,8 @@ fun TemplateBuilderScreen(app: WireTrackApp, id: String?, attachTo: String?, ope
         null -> {}
     }
 
-    Page(if (id == null) "New checklist" else "Edit checklist", onBack = onBack, actions = {
+    val leave = guardedBack(ready = loaded, now = listOf(name, description, blocks), start = draft.opened, onBack = onBack)
+    Page(if (id == null) "New checklist" else "Edit checklist", onBack = leave, actions = {
         TextButton(enabled = blocks.isNotEmpty(), onClick = {
             open(Sub.TryTemplate(name.ifBlank { "Checklist" }, json.toString()))
         }) { Text("Try it") }

@@ -7,12 +7,18 @@
 #
 # Backups go to the place chosen in wiretrack-setup (NAS share, NFS, a folder, or S3).
 # Kept: one per day for BACKUP_KEEP_DAYS days, one per week (Sunday) for BACKUP_KEEP_WEEKS weeks.
+#
+# Used by wiretrack-update, not by hand: "dump FILE" writes only the database to FILE, and
+# "load FILE" puts it back (all of it or none of it) without touching the service.
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
+umask 027  # backups hold customer data: not for every user on this machine
 
 ENV_FILE=/etc/wiretrack/wiretrack.env
 CONF=/etc/wiretrack/setup.conf
+KEY_FILE=/etc/wiretrack/secret.key
+STATE=/var/lib/wiretrack
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
@@ -24,25 +30,33 @@ conf_get() { # conf_get KEY [DEFAULT]
 }
 
 KIND="$(conf_get BACKUP)"
-DIR="${WIRETRACK_BACKUP_DIR:-/var/lib/wiretrack/backups}"
+DIR="${WIRETRACK_BACKUP_DIR:-$STATE/backups}"
 KEEP_DAYS="$(conf_get BACKUP_KEEP_DAYS 14)"
 KEEP_WEEKS="$(conf_get BACKUP_KEEP_WEEKS 8)"
+((KEEP_DAYS >= 1)) || KEEP_DAYS=1
 RCLONE=(rclone --config /etc/wiretrack/creds/rclone.conf)
 REMOTE="wiretrack:$(conf_get BACKUP_S3_BUCKET)/wiretrack"
 QUIET=0
+KEEP_FILE=""  # a backup that prune must leave alone, whatever its age
 
-GN=$'\e[32m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m'
+GN=$'\e[32m' YW=$'\e[33m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m'
 ok() { [[ $QUIET == 1 ]] || echo -e " ${GN}✓${CL} $*"; }
 info() { [[ $QUIET == 1 ]] || echo -e " ${BL}…${CL} $*"; }
+warn() { echo -e " ${YW}!${CL} $*" >&2; }
 die() { echo -e " ${RD}✗${CL} $*" >&2; logger -t wiretrack-backup "FAILED: $*" 2>/dev/null || true; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "Run wiretrack-backup as root."
 
-# The database name/connection the server uses (local socket or external server)
-pg_url() {
-    printf '%s' "$WIRETRACK_DATABASE_URL" | sed 's#^postgresql+psycopg://#postgresql://#'
-}
-pg_as_service() { sudo -u wiretrack env PGCONNECT_TIMEOUT=10 "$@"; }
+# The connection the server uses (local socket or external server). A password goes to the PostgreSQL
+# tools through the environment, so it never shows in "ps" or in sudo's log.
+PG_URL="$(printf '%s' "$WIRETRACK_DATABASE_URL" | sed 's#^postgresql+psycopg://#postgresql://#')"
+if [[ $PG_URL =~ ^(postgresql://[^:/@?]+):([^@/]*)@(.*)$ ]]; then
+    PG_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
+    PGPASSWORD="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.stdin.read()), end="")' <<<"${BASH_REMATCH[2]}" | head -n1)"
+    export PGPASSWORD
+fi
+export PGCONNECT_TIMEOUT=10
+pg_as_service() { sudo --preserve-env=PGPASSWORD,PGCONNECT_TIMEOUT -u wiretrack "$@"; }
 
 ready() {
     [[ $KIND != none ]] || die "Backups are turned off. Turn them on with wiretrack-setup."
@@ -51,118 +65,317 @@ ready() {
             # Touching the folder triggers the automount; refuse to write into an empty mount point
             ls "$DIR" >/dev/null 2>&1 || true
             mountpoint -q "/mnt/wiretrack/backup" || die "The backup share isn't connected (/mnt/wiretrack/backup). Is the NAS on?" ;;
+        path)
+            # wiretrack-setup noted which mount the folder was on; without it this would fill the system disk instead
+            local mount
+            mount="$(conf_get BACKUP_MOUNT)"
+            [[ -z $mount || $mount == / ]] || mountpoint -q "$mount" || die "$mount isn't mounted, so there's nowhere to put the backup." ;;
     esac
     mkdir -p "$DIR/db"
     chown wiretrack:wiretrack "$DIR" "$DIR/db" 2>/dev/null || true
+}
+
+dump() { # dump FILE
+    # Through a .part file, so a half-written dump is never mistaken for a backup
+    pg_as_service pg_dump --format=custom --no-owner --dbname="$PG_URL" --file="$1.part" ||
+        { rm -f "$1.part"; die "pg_dump failed"; }
+    mv "$1.part" "$1"
+}
+
+# Encryption keys. Every backup notes which key it belongs to ("<file>.keyid"), and a key that is already in the
+# backup folder is never overwritten by a different one: it's kept as secret.key.<id>. Backups from before they noted
+# their key belong to the first key that was set aside; "unlabelled" says which one that is.
+key_id() { sha256sum "$1" | cut -c1-16; }
+
+save_key() {
+    local old
+    mkdir -p "$DIR/key"
+    chmod 0700 "$DIR/key" 2>/dev/null || true
+    if [[ $KIND == s3 ]]; then
+        # A rebuilt server has a new key: fetch what the bucket holds first, so the old one isn't replaced there
+        local rc=0
+        "${RCLONE[@]}" copy "$REMOTE/key" "$DIR/key" --ignore-existing 2>/dev/null || rc=$?
+        ((rc == 0 || rc == 3)) || die "Couldn't read the encryption key folder in S3"  # 3: nothing there yet
+        old="$("${RCLONE[@]}" cat "$REMOTE/key/secret.key" 2>/dev/null || true)"
+        if [[ -n $old && $old != "$(cat "$KEY_FILE")" ]]; then
+            printf '%s\n' "$old" >"$DIR/key/.old"
+            [[ -f $DIR/key/unlabelled ]] || key_id "$DIR/key/.old" >"$DIR/key/unlabelled"
+            mv "$DIR/key/.old" "$DIR/key/secret.key.$(key_id "$DIR/key/.old")"
+        fi
+    fi
+    if [[ -f $DIR/key/secret.key ]] && ! cmp -s "$DIR/key/secret.key" "$KEY_FILE"; then
+        [[ -f $DIR/key/unlabelled ]] || key_id "$DIR/key/secret.key" >"$DIR/key/unlabelled"
+        mv "$DIR/key/secret.key" "$DIR/key/secret.key.$(key_id "$DIR/key/secret.key")" ||
+            die "Couldn't set the older encryption key aside"
+    fi
+    cp "$KEY_FILE" "$DIR/key/secret.key" || die "Couldn't save the encryption key"
+    chmod 0600 "$DIR/key"/secret.key* 2>/dev/null || true
+}
+
+# Prints the saved key that a backup needs; nothing if there's none
+key_for() { # key_for FILE
+    local want="" k
+    [[ ! -f $1.keyid ]] || want="$(cat "$1.keyid")"
+    [[ -n $want || ! -f $DIR/key/unlabelled ]] || want="$(cat "$DIR/key/unlabelled")"
+    if [[ -z $want ]]; then  # made before backups noted their key, and there has only ever been one
+        [[ ! -f $DIR/key/secret.key ]] || echo "$DIR/key/secret.key"
+        return 0
+    fi
+    for k in "$KEY_FILE" "$DIR"/key/secret.key*; do
+        [[ -f $k && $(key_id "$k") == "$want" ]] && { echo "$k"; return 0; }
+    done
+    return 0
+}
+
+files_with_size() { (cd "$1" && find . -type f ! -name '*.part' ! -name '*.upload' -printf '%s\t%P\n' | sort); }
+
+# Copies photos and videos that are missing or a different size (a copy that was cut off), each through a .part
+# file, then any that changed since
+copy_media() { # copy_media FROM TO
+    local from=$1 to=$2 f
+    mkdir -p "$to"
+    while IFS=$'\t' read -r _ f; do
+        [[ -f $from/$f ]] || continue  # deleted while we were copying
+        mkdir -p "$(dirname "$to/$f")"
+        cp --preserve=timestamps "$from/$f" "$to/$f.part" && mv "$to/$f.part" "$to/$f" || return 1
+    done < <(comm -23 <(files_with_size "$from") <(files_with_size "$to"))
+    cp -R --preserve=timestamps --update "$from/." "$to/"
+}
+
+# Photos/videos on this machine's own disk go into the backup too; on a NAS they are already off this machine
+media_here() {
+    [[ -d ${WIRETRACK_MEDIA_DIR:-} ]] || return 1
+    case "$(conf_get MEDIA)" in
+        local) return 0 ;;
+        path) [[ $(stat -c %d "$WIRETRACK_MEDIA_DIR") == "$(stat -c %d "$STATE")" ]] ;;
+        *) return 1 ;;
+    esac
 }
 
 run() {
     local tag="${1:-}" stamp file
     ready
     stamp="$(date +%Y%m%d-%H%M%S)"
-    file="$DIR/db/wiretrack-$stamp${tag:+-$tag}.dump"
+    file="$DIR/db/wiretrack-$stamp${tag:+-${tag//\//-}}.dump"
     info "Backing up the database"
-    pg_as_service pg_dump --format=custom --no-owner --dbname="$(pg_url)" --file="$file.part" ||
-        { rm -f "$file.part"; die "pg_dump failed"; }
-    mv "$file.part" "$file"
+    dump "$file"
+    key_id "$KEY_FILE" >"$file.keyid"
     ok "Database → $file ($(du -h --apparent-size "$file" | cut -f1))"
 
     if [[ $(conf_get BACKUP_KEY) == yes ]]; then
-        install -d -m 0700 "$DIR/key" 2>/dev/null || mkdir -p "$DIR/key"
-        cp /etc/wiretrack/secret.key "$DIR/key/secret.key"
-        chmod 0600 "$DIR/key/secret.key" 2>/dev/null || true
+        save_key
         ok "Encryption key → $DIR/key/"
     fi
-    # Photos/videos on this machine's disk are copied too; on a NAS they are already off this machine
-    if [[ $(conf_get MEDIA) == local && -d $WIRETRACK_MEDIA_DIR ]]; then
+    if media_here; then
         info "Copying photos and videos"
-        mkdir -p "$DIR/media"
-        cp -a --update "$WIRETRACK_MEDIA_DIR/." "$DIR/media/"
+        copy_media "$WIRETRACK_MEDIA_DIR" "$DIR/media" || die "Copying photos and videos failed"
         ok "Photos and videos → $DIR/media/"
     fi
-    prune
+    prune "$file"
     if [[ $KIND == s3 ]]; then
         info "Uploading to S3"
-        "${RCLONE[@]}" sync "$DIR" "$REMOTE" --exclude "*.part" || die "Upload to S3 failed"
+        # copy, not sync: a server that lost its own copies must never empty the bucket
+        "${RCLONE[@]}" copy "$DIR" "$REMOTE" --exclude "*.part" || die "Upload to S3 failed"
+        prune_s3 "$file"
         ok "Uploaded to $(conf_get BACKUP_SOURCE)"
     fi
-    date -Is >/var/lib/wiretrack/last-backup
+    # As the service user: it owns that folder, and root shouldn't follow a link someone put there
+    # Through a new file: older versions wrote this one as root. The backup itself is done, so this can't fail it
+    # shellcheck disable=SC2016
+    sudo -u wiretrack sh -c 'date -Is >"$1.new" && mv -f "$1.new" "$1"' sh "$STATE/last-backup" ||
+        warn "The backup is fine, but its date couldn't be noted for the admin page"
     logger -t wiretrack-backup "Backup done: $file" 2>/dev/null || true
 }
 
-# Keeps the newest backup of each of the last KEEP_DAYS days, and of each of the last KEEP_WEEKS
-# ISO weeks; deletes the rest. Backups tagged (e.g. before-update) are kept KEEP_DAYS days.
-prune() {
+# Reads backup file names and prints the ones that may go. Kept: the newest backup of each of the last KEEP_DAYS
+# days and of each of the last KEEP_WEEKS ISO weeks. Backups made before an update or a restore are kept KEEP_DAYS
+# days, and don't count as that day's backup. Nothing from today or yesterday goes: on a server that was just
+# reinstalled, the first backup is of an empty database and mustn't replace that day's real one.
+expired() {
     local now f day week age keep
     now="$(date +%s)"
     declare -A seen_day=() seen_week=()
     while IFS= read -r f; do
-        day="$(basename "$f" | sed -E 's/^wiretrack-([0-9]{8})-.*/\1/')"
-        [[ $day =~ ^[0-9]{8}$ ]] || continue
+        [[ $f =~ ^wiretrack-([0-9]{8})-.*\.dump$ ]] || continue
+        day="${BASH_REMATCH[1]}"
         age=$(( (now - $(date -d "$day" +%s)) / 86400 ))
         week="$(date -d "$day" +%G-%V)"
-        keep=0
-        if ((age < KEEP_DAYS)) && [[ -z ${seen_day[$day]:-} ]]; then
-            seen_day[$day]=1; keep=1
+        keep=$((age < 2))
+        if [[ $f == *-before-* ]]; then
+            ((age < KEEP_DAYS)) && keep=1
+        else
+            if ((age < KEEP_DAYS)) && [[ -z ${seen_day[$day]:-} ]]; then
+                seen_day[$day]=1; keep=1
+            fi
+            if ((age < KEEP_WEEKS * 7)) && [[ -z ${seen_week[$week]:-} ]]; then
+                seen_week[$week]=1; keep=1
+            fi
         fi
-        if ((age < KEEP_WEEKS * 7)) && [[ -z ${seen_week[$week]:-} ]]; then
-            seen_week[$week]=1; keep=1
-        fi
-        [[ $f == *-before-* ]] && ((age < KEEP_DAYS)) && keep=1
-        ((keep)) || rm -f "$f"
-    done < <(ls -1 "$DIR"/db/wiretrack-*.dump 2>/dev/null | sort -r)
+        ((keep)) || printf '%s\n' "$f"
+    done < <(sort -r)
+}
+
+prune() { # prune JUST_MADE
+    local f
+    while IFS= read -r f; do
+        [[ $DIR/db/$f == "$1" || $DIR/db/$f == "$KEEP_FILE" ]] || rm -f "$DIR/db/$f" "$DIR/db/$f.keyid"
+    done < <(find "$DIR/db" -maxdepth 1 -name 'wiretrack-*.dump' -printf '%f\n' | expired)
+}
+
+prune_s3() { # prune_s3 JUST_MADE
+    local f
+    while IFS= read -r f; do
+        [[ $DIR/db/$f == "$1" || $DIR/db/$f == "$KEEP_FILE" ]] && continue
+        "${RCLONE[@]}" delete "$REMOTE/db" --include "/$f" --include "/$f.keyid" ||
+            warn "Couldn't remove the old backup $f from S3"
+    done < <("${RCLONE[@]}" lsf "$REMOTE/db" --include "wiretrack-*.dump" | expired)
+}
+
+# Prints "size<TAB>name", newest first
+backups() {
+    if [[ $KIND == s3 ]]; then
+        "${RCLONE[@]}" lsf "$REMOTE/db" --include "wiretrack-*.dump" --format sp --separator $'\t' |
+            sort -t $'\t' -k2 -r | numfmt --to=iec --field=1 --delimiter=$'\t'
+    else
+        find "$DIR/db" -maxdepth 1 -name 'wiretrack-*.dump' -printf '%s\t%f\n' |
+            sort -t $'\t' -k2 -r | numfmt --to=iec --field=1 --delimiter=$'\t'
+    fi
 }
 
 list() {
-    if [[ $KIND == s3 ]]; then
-        "${RCLONE[@]}" lsf "$REMOTE/db" | sort -r
-    else
-        ready
-        ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null | while read -r f; do
-            printf '%s  %s\n' "$(du -h --apparent-size "$f" | cut -f1)" "$(basename "$f")"
-        done
-    fi
+    ready
+    backups | while IFS=$'\t' read -r size name; do printf '%s  %s\n' "$size" "$name"; done
+}
+
+# Phones ask for "everything changed since number N", and N came from the database that's being replaced: without this
+# they'd think they already have whatever changes next. The clock is past any number handed out so far, so every row
+# gets a new, higher one and the phones fetch it all again.
+resync_sql() {
+    cat <<'SQL'
+DO $$
+DECLARE t text;
+BEGIN
+    IF to_regclass('public.sync_rev') IS NULL THEN RETURN; END IF;
+    PERFORM setval('public.sync_rev', greatest((SELECT last_value FROM public.sync_rev), extract(epoch FROM now())::bigint));
+    PERFORM set_config('search_path', 'public', true);
+    FOR t IN SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'rev' LOOP
+        EXECUTE format('UPDATE public.%I SET rev = nextval(''public.sync_rev'')', t);
+    END LOOP;
+END $$;
+SQL
+}
+
+# Empties the database. The schema itself stays: on PostgreSQL 14 and older it belongs to the superuser, and only its
+# owner may drop it. What an extension brought along stays too.
+empty_sql() {
+    cat <<'SQL'
+DO $$
+DECLARE r record;
+BEGIN
+    IF to_regnamespace('public') IS NULL THEN CREATE SCHEMA public; END IF;
+    FOR r IN SELECT c.oid, CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE'
+                                          WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END AS kind, c.relname AS name
+             FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+               AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('DROP %s IF EXISTS public.%I CASCADE', r.kind, r.name);
+    END LOOP;
+    FOR r IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+               AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('DROP ROUTINE IF EXISTS %s CASCADE', r.oid::regprocedure);
+    END LOOP;
+    FOR r IN SELECT t.typname AS name FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typtype IN ('e', 'd')
+               AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('DROP TYPE IF EXISTS public.%I CASCADE', r.name);
+    END LOOP;
+END $$;
+SQL
+}
+
+# PostgreSQL 17 and newer tools start their SQL with a setting that older servers (an external one, say) refuse, which
+# would undo the whole restore. Set it only where it exists. It's in the lines before the first table, never in data.
+known_settings() {
+    sed "1,/^CREATE /s/^SET transaction_timeout = 0;\$/SELECT set_config(name, '0', false) FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';/"
+}
+
+# Puts a dump back in one transaction: either all of it, or the database stays exactly as it was
+load() { # load FILE
+    local sql rc=0
+    sql="$(mktemp "$STATE/.restore-XXXXXX.sql")"
+    chown wiretrack "$sql"
+    # Turned into SQL first: a damaged dump is noticed here, before the database is touched
+    { empty_sql; pg_restore --no-owner --no-acl --file=- "$1" | known_settings; } >"$sql" || rc=$?
+    ((rc)) || resync_sql >>"$sql"
+    ((rc)) || pg_as_service psql --quiet --no-psqlrc --single-transaction --set=ON_ERROR_STOP=1 --dbname="$PG_URL" \
+        --file="$sql" >/dev/null || rc=$?
+    rm -f "$sql"
+    return "$rc"
 }
 
 restore() {
-    local file="${1:-}"
+    local file="${1:-}" name key fetched_key=""
     ready
-    if [[ $KIND == s3 && -z $file ]]; then
-        info "Fetching the backup list from S3"
-        "${RCLONE[@]}" copy "$REMOTE/db" "$DIR/db"
-    fi
     if [[ -z $file ]]; then
-        local items=() f
-        while read -r f; do items+=("$(basename "$f")" "$(du -h --apparent-size "$f" | cut -f1)"); done \
-            < <(ls -1t "$DIR"/db/wiretrack-*.dump 2>/dev/null)
-        ((${#items[@]})) || die "There are no backups in $DIR/db."
+        local items=() size
+        while IFS=$'\t' read -r size name; do items+=("$name" "$size"); done < <(backups)
+        ((${#items[@]})) || die "There are no backups to put back."
         file="$(whiptail --title "Restore a backup" --menu "Which backup? Everything changed since then is lost." \
             20 74 10 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
     fi
     [[ $file == /* ]] || file="$DIR/db/$file"
+    name="$(basename "$file")"
+    if [[ $KIND == s3 && ! -f $file ]]; then
+        info "Fetching $name from S3"
+        "${RCLONE[@]}" copy "$REMOTE/db" "$DIR/db" --include "/$name" --include "/$name.keyid" || die "Couldn't fetch $name"
+    fi
     [[ -f $file ]] || die "$file doesn't exist."
     if [[ -t 0 ]]; then
-        whiptail --title "Restore a backup" --yesno "Replace WireTrack's database with\n$(basename "$file")?\n\nA backup of the current state is made first." 12 70 || exit 0
+        whiptail --title "Restore a backup" --yesno "Replace WireTrack's database with\n$name?\n\nA backup of the current state is made first." 12 70 || exit 0
     fi
-    run before-restore
+    if [[ $KIND == s3 ]]; then
+        "${RCLONE[@]}" copy "$REMOTE/key" "$DIR/key" 2>/dev/null || true
+        if media_here; then
+            info "Fetching photos and videos from S3"
+            "${RCLONE[@]}" copy "$REMOTE/media" "$DIR/media" || warn "Couldn't fetch the photos and videos"
+        fi
+    fi
+    # Set the key aside now: the backup below saves this server's own key in the same folder
+    key="$(key_for "$file")"
+    if [[ -n $key ]]; then
+        fetched_key="$(mktemp)"
+        cp "$key" "$fetched_key"
+    fi
+
     info "Stopping WireTrack"
     systemctl stop wiretrack.service
-    info "Restoring $(basename "$file")"
-    if [[ $(conf_get DB) == local ]]; then
-        sudo -u postgres psql -q -c "DROP DATABASE IF EXISTS wiretrack WITH (FORCE)"
-        sudo -u postgres psql -q -c "CREATE DATABASE wiretrack OWNER wiretrack ENCODING 'UTF8' TEMPLATE template0"
-        pg_as_service pg_restore --no-owner --exit-on-error --dbname="$(pg_url)" "$file"
-    else
-        pg_as_service pg_restore --no-owner --clean --if-exists --exit-on-error --dbname="$(pg_url)" "$file"
+    KEEP_FILE="$file"
+    # In a subshell, so that a failure here still starts WireTrack again
+    if ! (run before-restore); then
+        systemctl start wiretrack.service
+        die "Couldn't back up the current state, so nothing was restored."
     fi
-    if [[ -f $DIR/key/secret.key ]] && ! cmp -s "$DIR/key/secret.key" /etc/wiretrack/secret.key; then
-        cp /etc/wiretrack/secret.key "/etc/wiretrack/secret.key.replaced-$(date +%s)"
-        install -m 0640 -o root -g wiretrack "$DIR/key/secret.key" /etc/wiretrack/secret.key
+    info "Restoring $name"
+    if ! load "$file"; then
+        systemctl start wiretrack.service
+        die "The restore failed. The database is as it was, and WireTrack is running again."
+    fi
+    if [[ -z $fetched_key ]]; then
+        warn "The encryption key for this backup wasn't found. If it's a different one, everyone sets up two-step sign-in again and SSO secrets are entered again."
+    elif ! cmp -s "$fetched_key" "$KEY_FILE"; then
+        cp -p "$KEY_FILE" "$KEY_FILE.replaced-$(date +%s)"
+        install -m 0640 -o root -g wiretrack "$fetched_key" "$KEY_FILE"
         ok "Encryption key restored"
     fi
-    if [[ $(conf_get MEDIA) == local && -d $DIR/media ]]; then
-        cp -a --update "$DIR/media/." "$WIRETRACK_MEDIA_DIR/"
-        ok "Photos and videos restored"
+    [[ -z $fetched_key ]] || rm -f "$fetched_key"
+    if media_here && [[ -d $DIR/media ]]; then
+        if copy_media "$DIR/media" "$WIRETRACK_MEDIA_DIR"; then
+            chown -R wiretrack:wiretrack "$WIRETRACK_MEDIA_DIR"
+            ok "Photos and videos restored"
+        else
+            warn "Some photos and videos couldn't be put back. They're in $DIR/media"
+        fi
     fi
     systemctl start wiretrack.service  # runs the database migrations for this version first
     ok "Restored. WireTrack is running again."
@@ -180,5 +393,7 @@ case $cmd in
         run "$tag" ;;
     list) list ;;
     restore) restore "${1:-}" ;;
+    dump) dump "${1:?dump needs a file}" ;;
+    load) load "${1:?load needs a file}" || die "Couldn't put $1 back. The database is as it was." ;;
     *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 1 ;;
 esac

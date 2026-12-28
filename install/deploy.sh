@@ -14,8 +14,8 @@ if ! command -v tesseract >/dev/null && command -v apt-get >/dev/null; then
 fi
 
 [[ -d $VENV ]] || python3 -m venv "$VENV"
-"$VENV/bin/pip" install --quiet --upgrade pip
-"$VENV/bin/pip" install --quiet -r "$APP/server/requirements.txt"
+# Exactly the versions this release was tested with, checked against their checksums
+"$VENV/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "$APP/server/requirements.txt"
 
 for tool in wiretrack-setup wiretrack-update wiretrack-backup; do
     install -m 0755 "$APP/install/$tool" "/usr/local/bin/$tool"
@@ -49,6 +49,32 @@ ProtectKernelTunables=no
 ProtectKernelModules=no
 ProtectControlGroups=no
 EOF
+fi
+# A tighter sandbox on top, where the machine supports it. Tried out first with the app's own Python packages, so it can
+# never be the reason WireTrack doesn't start
+hardening=/etc/systemd/system/wiretrack.service.d/hardening.conf
+tighter=(
+    CapabilityBoundingSet=
+    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"
+    RestrictNamespaces=yes
+    RestrictRealtime=yes
+    ProtectClock=yes
+    ProtectHostname=yes
+    ProtectKernelLogs=yes
+    ProtectProc=invisible
+    SystemCallArchitectures=native
+    SystemCallFilter=@system-service
+    SystemCallErrorNumber=EPERM
+)
+rm -f "$hardening"
+if [[ ! -f $dropin ]] && systemd-run --quiet --wait --collect -p User=wiretrack -p NoNewPrivileges=yes \
+    -p ProtectSystem=strict -p PrivateDevices=yes "${tighter[@]/#/--property=}" "$VENV/bin/python" -c '
+import socket, ssl, subprocess, threading
+import argon2, cryptography.fernet, PIL.Image, psycopg, pypdfium2, uvloop, httptools
+argon2.PasswordHasher().hash("x"); socket.getaddrinfo("localhost", 80); subprocess.run(["true"], check=True)
+t = threading.Thread(target=print); t.start(); t.join()' >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$hardening")"
+    { echo "# Written by deploy.sh"; echo "[Service]"; printf '%s\n' "${tighter[@]}"; } >"$hardening"
 fi
 systemctl daemon-reload
 systemctl enable --quiet wiretrack.service wiretrack-backup.timer

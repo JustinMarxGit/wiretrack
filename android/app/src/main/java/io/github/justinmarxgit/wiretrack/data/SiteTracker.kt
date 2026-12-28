@@ -49,7 +49,8 @@ class SiteTracker(private val app: WireTrackApp) {
     data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val radius: Int)
 
     @Serializable
-    data class VisitRecord(val id: String, val siteId: String, val enteredAt: String, val leftAt: String? = null)
+    data class VisitRecord(val id: String, val siteId: String, val enteredAt: String, val leftAt: String? = null,
+                           val account: String? = null)
 
     data class Here(val id: String, val name: String, val since: Long)
 
@@ -96,10 +97,35 @@ class SiteTracker(private val app: WireTrackApp) {
         runCatching { ContextCompat.startForegroundService(app, Intent(app, TrackerService::class.java)) }
     }
 
-    fun signedOut() {
+    /** The session ended: stop looking, but keep the visits that haven't been sent. */
+    fun pause() {
         app.stopService(Intent(app, TrackerService::class.java))
-        open = null; waiting = emptyList(); spots = emptyList()
+        leave(System.currentTimeMillis())
+    }
+
+    /** Visits that don't say whose they are yet become [account]'s. */
+    fun claim(account: String) {
+        waiting = waiting.map { if (it.account == null) it.copy(account = account) else it }
+        keep("waiting", waiting)
+        open = open?.let { if (it.account == null) it.copy(account = account) else it }
+        keep("open", open)
+    }
+
+    /** Someone else's phone from here on: they switch this on for themselves. Unsent visits wait for whose they are. */
+    fun handOver() = reset { true }
+
+    /** Signed out on purpose: this person's visits go too ([everyone]: a wiped phone). */
+    fun forget(everyone: Boolean = false) {
+        val account = app.session.account
+        reset { !everyone && it.account != null && it.account != account }
+    }
+
+    private fun reset(stays: (VisitRecord) -> Boolean) {
+        app.stopService(Intent(app, TrackerService::class.java))
+        open = null; waiting = waiting.filter(stays); spots = emptyList()
         keep<VisitRecord>("open", null); keep("waiting", waiting); keep("spots", spots)
+        store.edit().putBoolean("enabled", false).apply()
+        _enabled.value = false
         _here.value = null
     }
 
@@ -136,7 +162,7 @@ class SiteTracker(private val app: WireTrackApp) {
         val arrived = spots.filter { distanceTo(it, loc) <= it.radius + slack }.minByOrNull { distanceTo(it, loc) } ?: return
         _here.value = Here(arrived.id, arrived.name, loc.time)
         if (record) {
-            open = VisitRecord(UUID.randomUUID().toString(), arrived.id, iso(loc.time))
+            open = VisitRecord(UUID.randomUUID().toString(), arrived.id, iso(loc.time), account = app.session.account)
             keep("open", open)
             queue(open!!)
         }
@@ -160,7 +186,8 @@ class SiteTracker(private val app: WireTrackApp) {
     /** Sends visits waiting on the phone (they wait while there's no signal). */
     fun flush() = scope.launch {
         lock.withLock {
-            val batch = waiting
+            val account = app.api.account ?: return@withLock
+            val batch = waiting.filter { it.account == null || it.account == account }
             if (batch.isEmpty()) return@withLock
             runCatching {
                 app.api.saveVisits(batch.map { v ->
@@ -177,6 +204,7 @@ class SiteTracker(private val app: WireTrackApp) {
     }
 
     /** One quick look when the app opens (no background tracking needed), for "showing what's here". */
+    @android.annotation.SuppressLint("MissingPermission")  // hasForeground() just below checks it
     fun checkOnce() = scope.launch {
         if (!hasForeground()) return@launch
         if (spots.isEmpty()) refreshSites()

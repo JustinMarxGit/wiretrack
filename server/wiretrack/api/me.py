@@ -51,6 +51,15 @@ def update_profile(body: Profile, c: CurrentCaller):
     return {"ok": True}
 
 
+# Tries per person at the checks below: a borrowed phone mustn't be a way to guess the password or the codes
+check_limiter = security.RateLimiter(limit=10, window=300)
+
+
+def _throttle(u) -> None:
+    if not check_limiter.hit(str(u.id)):
+        raise ApiError(429, "rate_limited", "Too many tries. Wait a few minutes and try again.")
+
+
 class PasswordChange(BaseModel):
     current: str = Field(default="", max_length=256)
     new: str = Field(max_length=256)
@@ -59,12 +68,17 @@ class PasswordChange(BaseModel):
 @router.post("/password")
 def change_password(body: PasswordChange, c: AnyCaller, request: Request, s: DB):
     u = c.user
-    if u.password_hash and not security.verify_password(body.current, u.password_hash):
+    if u.password_hash is None:
+        # A password would keep working after the identity provider lets them go
+        raise ApiError(403, "sso_only", "You sign in with single sign-on, so there's no password to change. An admin "
+                                        "can give you one.")
+    _throttle(u)
+    if not security.verify_password(body.current, u.password_hash):
         raise ApiError(400, "bad_password", "Your current password isn't right.")
     problem = security.password_problem(body.new, u.username)
     if problem:
         raise bad_request(problem, "weak_password")
-    if u.password_hash and security.verify_password(body.new, u.password_hash):
+    if security.verify_password(body.new, u.password_hash):
         raise bad_request("Pick a password you haven't used here before.", "weak_password")
     from ..auth import now
     u.password_hash = security.hash_password(body.new)
@@ -98,6 +112,7 @@ def totp_enable(body: Code, c: AnyCaller, request: Request, s: DB):
     u = c.user
     if u.totp_enabled or not u.totp_secret:
         raise ApiError(409, "not_started", "Start the setup first.")
+    _throttle(u)
     step = security.check_totp(vault.decrypt(u.totp_secret), body.code, 0)
     if step is None:
         raise ApiError(400, "bad_code", "That code isn't right. Check the time on your phone and try again.")
@@ -121,6 +136,7 @@ def totp_disable(body: Disable2fa, c: CurrentCaller, request: Request, s: DB):
         return {"ok": True}
     if u.role.require_2fa or (u.is_global_admin and settings.get(s, "sign_in")["local_login"] == "admin_only"):
         raise ApiError(403, "2fa_required", "Your role requires two-step sign-in, so it can't be turned off.")
+    _throttle(u)
     if u.password_hash and not security.verify_password(body.password, u.password_hash):
         raise ApiError(400, "bad_password", "Your password isn't right.")
     if security.check_totp(vault.decrypt(u.totp_secret), body.code, u.totp_last_step) is None:
@@ -133,6 +149,7 @@ def totp_disable(body: Disable2fa, c: CurrentCaller, request: Request, s: DB):
 @router.post("/2fa/recovery-codes")
 def new_recovery_codes(body: Code, c: CurrentCaller, request: Request, s: DB):
     u = c.user
+    _throttle(u)
     step = security.check_totp(vault.decrypt(u.totp_secret), body.code, u.totp_last_step) if u.totp_enabled else None
     if step is None:
         raise ApiError(400, "bad_code", "That code isn't right.")

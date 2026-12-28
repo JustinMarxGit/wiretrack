@@ -34,6 +34,10 @@ die() { echo -e " ${RD}✗${CL} $*" >&2; exit 1; }
 [[ -f $ENV_FILE ]] || die "$ENV_FILE is missing. Was WireTrack installed with install.sh?"
 touch "$CONF"
 chmod 0644 "$CONF"
+# What a command had to say, for error messages. A new file of our own: names in /tmp that can be guessed can be
+# taken by someone else
+ERRORS="$(mktemp)"
+trap 'rm -f "$ERRORS"' EXIT
 
 # Settings files ---------------------------------------------------------------------------
 
@@ -51,8 +55,20 @@ kv_get() { # kv_get file KEY [DEFAULT]
     v="$(grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true)"
     printf '%s' "${v:-${3:-}}"
 }
-env_set() { kv_set "$ENV_FILE" "$1" "$2"; chown root:wiretrack "$ENV_FILE"; chmod 0640 "$ENV_FILE"; }
-env_get() { kv_get "$ENV_FILE" "$1"; }
+# The service settings are read by systemd and by bash (". wiretrack.env"), so anything but plain characters is
+# quoted, in the one way both read the same
+env_quote() {
+    local v=$1
+    if [[ $v =~ ^[A-Za-z0-9_./:,@%+=?*-]*$ ]]; then printf '%s' "$v"; return; fi
+    v="${v//\\/\\\\}"; v="${v//\"/\\\"}"; v="${v//\$/\\\$}"; v="${v//\`/\\\`}"
+    printf '"%s"' "$v"
+}
+env_unquote() {
+    local v=$1
+    if [[ $v == \"*\" ]]; then v="${v:1:-1}"; sed 's/\\\(["\\$`]\)/\1/g' <<<"$v"; else printf '%s' "$v"; fi
+}
+env_set() { kv_set "$ENV_FILE" "$1" "$(env_quote "$2")"; chown root:wiretrack "$ENV_FILE"; chmod 0640 "$ENV_FILE"; }
+env_get() { env_unquote "$(kv_get "$ENV_FILE" "$1")"; }
 conf_set() { kv_set "$CONF" "$1" "$2"; }
 conf_get() { kv_get "$CONF" "$1" "${2:-}"; }
 
@@ -76,10 +92,10 @@ db_local() {
     info "Setting up the local PostgreSQL database"
     systemctl enable --now --quiet postgresql
     # The service user signs in over the local socket as itself (peer authentication), no password
-    if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='wiretrack'" | grep -q 1; then
+    if [[ $(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='wiretrack'") != 1 ]]; then
         sudo -u postgres psql -q -c "CREATE ROLE wiretrack LOGIN"
     fi
-    if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='wiretrack'" | grep -q 1; then
+    if [[ $(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='wiretrack'") != 1 ]]; then
         sudo -u postgres psql -q -c "CREATE DATABASE wiretrack OWNER wiretrack ENCODING 'UTF8' TEMPLATE template0"
     fi
     env_set WIRETRACK_DATABASE_URL "postgresql+psycopg:///wiretrack?host=/var/run/postgresql"
@@ -136,7 +152,7 @@ remove_mount() { # remove_mount kind
         sed -i "\# $(fstab_escape "$point") #d" /etc/fstab
         systemctl daemon-reload
     fi
-    rm -f "$CREDS/$kind.cred"
+    rm -f "$CREDS/$kind.cred" "/etc/systemd/system/wiretrack.service.d/storage-$kind.conf"
 }
 
 # Mounts on first use and again after the NAS comes back (systemd automount), never blocks boot
@@ -164,9 +180,9 @@ storage_smb() { # storage_smb kind //server/share/folder user pass [domain]
     echo "$(fstab_escape "//$SMB_HOST/$SMB_SHARE") $(fstab_escape "$point") cifs credentials=$CREDS/$kind.cred,uid=$uid,gid=$gid,file_mode=0660,dir_mode=0770,iocharset=utf8,$mount_opts 0 0" >>/etc/fstab
     systemctl daemon-reload
     info "Connecting to //$SMB_HOST/$SMB_SHARE"
-    if ! mount "$point" 2>/tmp/wt-mount.err && ! mountpoint -q "$point"; then
+    if ! mount "$point" 2>"$ERRORS" && ! mountpoint -q "$point"; then
         local why
-        why="$(cat /tmp/wt-mount.err)"
+        why="$(cat "$ERRORS")"
         remove_mount "$kind"
         if [[ $why == *"Operation not permitted"* || $why == *"mount error(1)"* ]]; then
             die "This container isn't allowed to mount network shares (it's unprivileged). Either recreate it as a privileged container, or mount the share on the Proxmox host, pass it in as a mount point and choose \"A folder that's already mounted\"."
@@ -188,9 +204,9 @@ storage_nfs() { # storage_nfs kind server:/export/folder
     echo "$(fstab_escape "$src") $(fstab_escape "$point") nfs $mount_opts 0 0" >>/etc/fstab
     systemctl daemon-reload
     info "Connecting to $src"
-    mount "$point" 2>/tmp/wt-mount.err || mountpoint -q "$point" || {
+    mount "$point" 2>"$ERRORS" || mountpoint -q "$point" || {
         local why
-        why="$(cat /tmp/wt-mount.err)"
+        why="$(cat "$ERRORS")"
         remove_mount "$kind"
         die "Couldn't mount $src: ${why:-unknown error}"
     }
@@ -209,6 +225,13 @@ storage_path() { # storage_path kind /dir
     write_check "$dir" || chown wiretrack:wiretrack "$dir"
     write_check "$dir" || die "WireTrack can't write to $dir."
     STORAGE_DIR="$dir"
+    # The service may only write to the folders it's told about
+    mkdir -p /etc/systemd/system/wiretrack.service.d
+    printf '# Written by wiretrack-setup\n[Service]\nReadWritePaths="-%s"\n' "${dir//%/%%}" \
+        >"/etc/systemd/system/wiretrack.service.d/storage-$kind.conf"
+    systemctl daemon-reload
+    # Backups check that this is still mounted, so they never quietly fill the system disk instead
+    [[ $kind == media ]] || conf_set BACKUP_MOUNT "$(findmnt -n -o TARGET --target "$dir" || true)"
     conf_set "${kind^^}" path
     conf_set "${kind^^}_SOURCE" "$dir"
 }
@@ -237,9 +260,9 @@ region = $region
 EOF
     umask 022
     info "Checking the S3 bucket"
-    rclone --config "$CREDS/rclone.conf" mkdir "wiretrack:$bucket/wiretrack" &>/tmp/wt-s3.err &&
-        rclone --config "$CREDS/rclone.conf" lsd "wiretrack:$bucket" &>>/tmp/wt-s3.err ||
-        die "Couldn't use that bucket: $(tail -n3 /tmp/wt-s3.err)"
+    rclone --config "$CREDS/rclone.conf" mkdir "wiretrack:$bucket/wiretrack" &>"$ERRORS" &&
+        rclone --config "$CREDS/rclone.conf" lsd "wiretrack:$bucket" &>>"$ERRORS" ||
+        die "Couldn't use that bucket: $(tail -n3 "$ERRORS")"
     STORAGE_DIR="/var/lib/wiretrack/backups"  # staging; wiretrack-backup copies it up
     conf_set BACKUP s3
     conf_set BACKUP_SOURCE "s3:$bucket/wiretrack ($endpoint)"
@@ -255,7 +278,7 @@ pick_share() { # pick_share host user pass
     list="$(smbclient -L "//$1" -A "$auth" -g 2>&1)" || true
     rm -f "$auth"
     if [[ $list == *LOGON_FAILURE* || $list == *ACCESS_DENIED* ]]; then
-        msg "NAS login" "$1 refused the username or password for $2."
+        msg "NAS login" "$1 refused the username or password for $2." >&2
         return 1
     fi
     while IFS='|' read -r type name _; do
@@ -271,6 +294,7 @@ pick_share() { # pick_share host user pass
 # Interactive storage picker; kind is media or backup
 storage_menu() {
     local kind=$1 label choice
+    OLD_MEDIA_SOURCE="$(conf_get MEDIA_SOURCE)"
     label="$([[ $kind == media ]] && echo "photos and videos" || echo "backups")"
     local items=(smb "Samba / Windows share (NAS)" nfs "NFS export" path "A folder that's already mounted"
         local "This machine's disk")
@@ -317,6 +341,9 @@ apply_storage() {
         before="$(env_get WIRETRACK_MEDIA_DIR)"
         env_set WIRETRACK_MEDIA_DIR "$STORAGE_DIR"
         ok "Photos and videos: $(conf_get MEDIA_SOURCE)"
+        if [[ $before == "$MNT"/* && ${OLD_MEDIA_SOURCE:-} != "$(conf_get MEDIA_SOURCE)" ]]; then
+            warn "Photos and videos already on ${OLD_MEDIA_SOURCE:-the old share} are still there. Copy that folder's contents to $(conf_get MEDIA_SOURCE), or WireTrack can't show them."
+        fi
         move_media "$before" "$STORAGE_DIR"
     else
         env_set WIRETRACK_BACKUP_DIR "${STORAGE_DIR:-/var/lib/wiretrack/backups}"
@@ -330,6 +357,15 @@ apply_storage() {
     fi
 }
 
+files_with_size() { (cd "$1" && find . -type f ! -name '*.part' ! -name '*.upload' -printf '%s\t%P\n' | sort); }
+missing_files() { comm -23 <(files_with_size "$1") <(files_with_size "$2"); }  # missing_files from to
+copy_unfinished() { # copy_unfinished from to
+    local f
+    while IFS=$'\t' read -r _ f; do
+        cp -a "$1/$f" "$2/$f" || return 1
+    done < <(missing_files "$1" "$2")
+}
+
 # Photos already uploaded move along with the setting (paths in the database are relative)
 move_media() { # move_media old new
     local from=$1 to=$2 count
@@ -338,17 +374,20 @@ move_media() { # move_media old new
     ((count > 0)) || return 0
     info "Moving $count photos and videos to the new place"
     systemctl stop wiretrack.service 2>/dev/null || true  # nothing new arrives while they move
-    if cp -a --no-clobber "$from/." "$to/" 2>/tmp/wt-move.err &&
-        [[ $(find "$to" -type f ! -name '*.part' ! -name '*.upload' | wc -l) -ge $count ]]; then
+    # A file that's already there but a different size is one an earlier try didn't finish. The originals only go
+    # once every one of them is in the new place at its full size.
+    if cp -a --update "$from/." "$to/" 2>"$ERRORS" && copy_unfinished "$from" "$to" 2>>"$ERRORS" &&
+        [[ -z $(missing_files "$from" "$to") ]]; then
         find "$from" -mindepth 1 -delete
         ok "Moved $count photos and videos"
     else
-        warn "Copying to the new place failed ($(head -c 200 /tmp/wt-move.err)). They're still in $from; copy them by hand."
+        warn "Copying to the new place failed ($(head -c 200 "$ERRORS")). They're still in $from; copy them by hand."
     fi
 }
 
 # From WT_<KIND>* variables
 storage_auto() {
+    OLD_MEDIA_SOURCE="$(conf_get MEDIA_SOURCE)"
     local kind=$1 K=${1^^} choice
     local var="WT_$K"
     choice="${!var:-}"
@@ -372,6 +411,7 @@ storage_auto() {
 
 backup_rules() { # backup_rules days weeks include_key
     [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] || die "Keep-days and keep-weeks must be numbers."
+    (($1 >= 1)) || die "Keep backups for at least 1 day."
     conf_set BACKUP_KEEP_DAYS "$1"
     conf_set BACKUP_KEEP_WEEKS "$2"
     conf_set BACKUP_KEY "$3"
@@ -388,13 +428,17 @@ backup_menu() {
     fi
     backup_rules "${days:-14}" "${weeks:-8}" "$key"
     if yesno "Backups" "Run a backup now to check it works?"; then
-        wiretrack-backup run
+        wiretrack-backup run || warn "That backup didn't work (see above). The nightly one tries again at the same place."
     fi
 }
 
 # Admin account and address -------------------------------------------------------------------------
 
-has_admin() { wiretrack status 2>/dev/null | grep -q '^Global admin: [^n]'; }
+has_admin() {
+    local line
+    line="$(wiretrack status 2>/dev/null | grep '^Global admin: ' || true)"
+    [[ -n $line && $line != *"not created yet"* ]]
+}
 
 admin_create() { # admin_create user password [email]
     local args=(create-admin "$1")
@@ -437,7 +481,7 @@ address() { # address base_url trusted_proxies
     local url=${1%/}
     [[ $url =~ ^https?://[^/]+$ ]] || die "The address must look like https://wiretrack.example.com (no path)."
     env_set WIRETRACK_BASE_URL "$url"
-    env_set WIRETRACK_TRUSTED_PROXIES "${2:-127.0.0.1}"
+    env_set WIRETRACK_TRUSTED_PROXIES "$(tr -d '[:space:]' <<<"${2:-127.0.0.1}")"
     ok "Public address: $url (proxies trusted: ${2:-127.0.0.1})"
     [[ $url == https://* ]] || warn "Phones should reach WireTrack over https:// through your reverse proxy."
 }
@@ -482,10 +526,9 @@ EOF
 
 auto() {
     if [[ -n ${WT_ENV_FILE:-} ]]; then
-        set -a
+        # Not exported: the passwords in it are for this script, not for every program it starts
         # shellcheck disable=SC1090
         . "$WT_ENV_FILE"
-        set +a
         shred -u "$WT_ENV_FILE" 2>/dev/null || rm -f "$WT_ENV_FILE"
     fi
     case "${WT_DB:-$(conf_get DB)}" in
@@ -530,7 +573,11 @@ first_run() {
     db_local
     migrate
     storage_menu media || storage_local media
-    backup_menu || { storage_local backup; apply_storage backup; backup_rules 14 8 yes; }
+    backup_menu || {
+        # Cancelled half-way: a destination that was already set up stays; without one, use this machine's disk
+        [[ -n $(conf_get BACKUP) ]] || { storage_local backup; apply_storage backup; }
+        [[ -n $(conf_get BACKUP_KEY) ]] || backup_rules 14 8 yes
+    }
     address_menu || true
     admin_menu || die "An admin account is needed. Run wiretrack-setup again."
     restart
@@ -570,6 +617,9 @@ menu() {
         esac
     done
 }
+
+# Passwords given as variables stay in this script, too
+export -n WT_ADMIN_PASSWORD WT_MEDIA_SMB_PASS WT_BACKUP_SMB_PASS WT_BACKUP_S3_SECRET WT_DB_URL
 
 case "${1:-}" in
     --auto) auto ;;

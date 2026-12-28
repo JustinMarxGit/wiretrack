@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.PersistableBundle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -40,9 +41,12 @@ import io.github.justinmarxgit.wiretrack.data.TotpSetup
 import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.launch
 
+/** For passwords, recovery codes and keys: Android 13 and newer then doesn't show them in its "copied" preview. */
 fun copy(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    cm.setPrimaryClip(clip)
 }
 
 private fun qr(text: String, size: Int = 512): Bitmap {
@@ -158,7 +162,7 @@ fun TwoFactorScreen(app: WireTrackApp, forced: Boolean, onDone: () -> Unit) {
         TextButton(onClick = { showQr = !showQr }) { Text(if (showQr) "Hide QR code" else "Show a QR code (for another device)") }
         if (showQr) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Image(qr(s.uri).asImageBitmap(), "QR code for your authenticator app",
+                Image(remember(s.uri) { qr(s.uri).asImageBitmap() }, "QR code for your authenticator app",
                     Modifier.size(220.dp).background(Color.White).padding(8.dp))
             }
         }

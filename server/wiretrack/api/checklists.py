@@ -60,6 +60,7 @@ def runs_summary(s: Session, item_id: uuid.UUID) -> list[dict]:
 def _start(s: Session, c: Caller, item: Item, template: ChecklistTemplate) -> ChecklistRun:
     run = ChecklistRun(item_id=item.id, template_id=template.id, name=template.name,
                        template_version=template.version, blocks=template.blocks, created_by=c.user.id)
+    item.updated_at = now()  # so phones fetch the item again
     s.add(run)
     s.add(ItemEvent(item_id=item.id, actor_id=c.user.id, actor_name=c.user.display_name or c.user.username,
                     action="checklist_started", details={"name": template.name}))
@@ -240,7 +241,7 @@ def answer(run_id: uuid.UUID, body: AnswerBody, c: requires("inventory.edit"), s
                         action="checklist_done", details={"name": run.name}))
     elif run.status != "done":
         run.completed_at = None
-    run.updated_at = now()
+    run.updated_at = item.updated_at = now()
     s.flush()
     s.refresh(run)
     return run_json(s, run, item)
@@ -250,6 +251,7 @@ def answer(run_id: uuid.UUID, body: AnswerBody, c: requires("inventory.edit"), s
 def remove_checklist(run_id: uuid.UUID, c: requires("inventory.edit"), s: DB):
     run = _run(s, run_id)
     tombstone(s, "checklist_runs", run.id)
+    s.get(Item, run.item_id).updated_at = now()
     s.delete(run)
     return {"ok": True}
 

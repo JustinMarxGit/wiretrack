@@ -13,9 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import activity, config, workflow
-from ..auth import now, requires
+from ..auth import Caller, now, requires
 from ..db import DB
-from ..errors import bad_request, not_found
+from ..errors import bad_request, forbidden, not_found
 from ..models import RecurringTicket, Site, Ticket, TicketTemplate, User
 from .work import PRIORITIES, _names, closed_keys, next_number, statuses, today, tombstone
 
@@ -91,7 +91,9 @@ def delete_template(template_id: uuid.UUID, c: requires("templates.edit"), s: DB
 UNITS = ("day", "week", "month", "year")
 
 
-def advance(d: date, every: int, unit: str) -> date:
+def advance(d: date, every: int, unit: str, day: int | None = None) -> date:
+    """The next date. `day` is the day of the month the rule is for: one for the 31st gives 28 February, then the 31st
+    of March again, instead of staying on the 28th."""
     if unit == "day":
         return d + timedelta(days=every)
     if unit == "week":
@@ -99,7 +101,7 @@ def advance(d: date, every: int, unit: str) -> date:
     months = every * (12 if unit == "year" else 1)
     y, m = divmod(d.month - 1 + months, 12)
     year, month = d.year + y, m + 1
-    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+    return date(year, month, min(day or d.day, calendar.monthrange(year, month)[1]))
 
 
 def recurring_json(r: RecurringTicket, names: dict, sites: dict) -> dict:
@@ -131,13 +133,15 @@ class RecurringBody(BaseModel):
     active: bool = True
 
 
-def _check_recurring(s: Session, body: RecurringBody) -> None:
+def _check_recurring(s: Session, c: Caller, body: RecurringBody, old: RecurringTicket | None = None) -> None:
     _check_priority(body.priority)
     if body.unit not in UNITS:
         raise bad_request("unit must be day, week, month or year.")
     if body.site_id and s.get(Site, body.site_id) is None:
         raise not_found("That site")
-    if body.assignee_id:
+    if body.assignee_id and (old is None or old.assignee_id != body.assignee_id):
+        if body.assignee_id != c.user.id and not c.has("tickets.assign"):
+            raise forbidden("You can only assign tickets to yourself.")
         u = s.get(User, body.assignee_id)
         if u is None or u.disabled:
             raise not_found("That person")
@@ -150,8 +154,9 @@ def list_recurring(c: requires("tickets.view"), s: DB):
 
 @router.post("/recurring", status_code=201)
 def create_recurring(body: RecurringBody, c: requires("tickets.create"), s: DB):
-    _check_recurring(s, body)
-    r = RecurringTicket(**body.model_dump(exclude={"tags"}), tags=_tags(body.tags), created_by=c.user.id)
+    _check_recurring(s, c, body)
+    r = RecurringTicket(**body.model_dump(exclude={"tags"}), tags=_tags(body.tags), created_by=c.user.id,
+                        anchor_day=body.next_on.day)
     s.add(r)
     s.flush()
     s.refresh(r)
@@ -168,7 +173,9 @@ def _recurring(s: Session, rid: uuid.UUID) -> RecurringTicket:
 @router.put("/recurring/{rid}")
 def update_recurring(rid: uuid.UUID, body: RecurringBody, c: requires("tickets.create"), s: DB):
     r = _recurring(s, rid)
-    _check_recurring(s, body)
+    _check_recurring(s, c, body, r)
+    if body.next_on != r.next_on:
+        r.anchor_day = body.next_on.day
     for k, v in body.model_dump(exclude={"tags"}).items():
         setattr(r, k, v)
     r.tags = _tags(body.tags)
@@ -201,7 +208,7 @@ def make_ticket(s: Session, r: RecurringTicket, on: date) -> Ticket:
         activity.notify(s, [r.assignee_id], "recurring", t, f"New: {activity.label(t)} (due {on:%d %b})", r.name)
     workflow.created(s, t)
     r.last_ticket_id = t.id
-    r.next_on = advance(on, r.every, r.unit)
+    r.next_on = advance(on, r.every, r.unit, r.anchor_day)
     return t
 
 
@@ -233,8 +240,8 @@ def run_due(s: Session, at: datetime | None = None) -> dict:
     for r in s.scalars(select(RecurringTicket).where(RecurringTicket.active.is_(True), RecurringTicket.next_on <= day)
                        .with_for_update(skip_locked=True)):
         # A long pause (server off) makes one ticket, not one per missed occurrence
-        while advance(r.next_on, r.every, r.unit) <= day:
-            r.next_on = advance(r.next_on, r.every, r.unit)
+        while advance(r.next_on, r.every, r.unit, r.anchor_day) <= day:
+            r.next_on = advance(r.next_on, r.every, r.unit, r.anchor_day)
         make_ticket(s, r, r.next_on)
         made += 1
     reminded = 0

@@ -32,4 +32,7 @@ BACKUP_DIR = _path("WIRETRACK_BACKUP_DIR", "/var/lib/wiretrack/backups")
 BASE_URL = os.environ.get("WIRETRACK_BASE_URL", "http://localhost:8000").rstrip("/")
 # Other addresses the web admin may be opened at and still sign in with SSO (e.g. a NetBird address), comma separated
 EXTRA_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("WIRETRACK_EXTRA_ORIGINS", "").split(",") if o.strip()]
+# The API's own documentation at /api/docs. Off unless asked for: it tells everyone who can reach the server how it's
+# built, and its page runs a script from another site (a CDN) at the address where admins sign in
+API_DOCS = os.environ.get("WIRETRACK_API_DOCS", "").strip().lower() in ("1", "yes", "true", "on")
 TIMEZONE = os.environ.get("WIRETRACK_TZ", os.environ.get("TZ", "UTC"))

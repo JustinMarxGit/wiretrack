@@ -243,7 +243,7 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
 
     Scaffold(floatingActionButton = {
         if (canEdit) ExtendedFloatingActionButton(onClick = { open(Sub.EditItem(null)) },
-            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add item") })
+            icon = { Icon(Icons.Outlined.Add, "Add item") }, text = { Text("Add item") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -520,7 +520,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
     var deleting by remember { mutableStateOf(false) }
     var addingConfig by remember { mutableStateOf(false) }
     var pickingTemplate by remember { mutableStateOf(false) }
-    var pendingCamera by remember { mutableStateOf<Uri?>(null) }
+    var pendingCamera by rememberSaveable { mutableStateOf<Uri?>(null) }
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
@@ -745,6 +745,8 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val splittable = item.serial == null && item.quantity > 1
+    // Something that isn't an amount must not mean "all of it"
+    val amount = quantity.toDoubleOrNull()?.takeIf { it > 0 && it <= item.quantity + 1e-6 }
 
     LaunchedEffect(ticketQuery, action) {
         if (action == "allocate" && presetTicket == null) tickets = runCatching { app.api.tickets(ticketQuery, open = true) }.getOrDefault(emptyList())
@@ -761,11 +763,12 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (splittable) {
-                    OutlinedTextField(quantity, { quantity = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("How much (of ${item.amount})") }, singleLine = true,
+                    OutlinedTextField(quantity, { quantity = numberText(it) },
+                        label = { Text("How much (of ${item.amount})") }, singleLine = true, isError = amount == null,
                         suffix = { Text(item.unit) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth())
-                    Muted("Less than all of it splits the entry, so the rest stays where it is.")
+                    Muted(if (amount == null) "Fill in an amount above 0, up to ${item.amount}."
+                        else "Less than all of it splits the entry, so the rest stays where it is.")
                 }
                 when (action) {
                     "allocate" -> if (presetTicket != null) Text("Ticket ${presetTicket.number}: ${presetTicket.title}") else {
@@ -797,17 +800,16 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
             val ready = when (action) {
                 "allocate" -> ticket != null; "move" -> placeId != null || newPlace.isNotBlank(); "status" -> status != null; else -> true
             }
-            TextButton(enabled = ready && !busy, onClick = {
+            TextButton(enabled = ready && !busy && (!splittable || amount != null), onClick = {
                 busy = true; error = null
                 scope.launch {
                     try {
                         val place = placeId ?: if (action == "move") app.api.createStockPlace(newPlace.trim(),
                             if (newPlace.contains("van", true) || newPlace.contains("bakkie", true)) "vehicle" else "store").id
                             .also { InvCache.get(app, fresh = true) } else null
-                        val q = quantity.toDoubleOrNull()
                         onDone(app.api.itemAction(item.id, buildJsonObject {
                             put("action", action)
-                            if (splittable && q != null && q < item.quantity) put("quantity", q)
+                            if (splittable && amount != null && amount < item.quantity) put("quantity", amount)
                             ticket?.let { put("ticket_id", it.id) }
                             if (action == "install") { site?.let { put("site_id", it.id) }; put("install_location", spot.trim()) }
                             place?.let { put("stock_place_id", it) }
@@ -895,6 +897,8 @@ fun ConfigScreen(app: WireTrackApp, itemId: String, name: String, canEdit: Boole
     var editing by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     var shown by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(reload) {
         try { versions = app.api.configVersions(itemId, name); shown = 0 } catch (e: Exception) { error = e.friendly() }
     }
@@ -918,29 +922,27 @@ fun ConfigScreen(app: WireTrackApp, itemId: String, name: String, canEdit: Boole
             SecondButton("Copy", { copy(context, name, v.body) })
         } else {
             Text("File: ${v.filename} (${v.size / 1024} KB)")
-            SecondButton("Download", {
+            SecondButton(if (busy) "Downloading…" else "Download", {
                 // The file goes through the signed-in client into Downloads/WireTrack via the share sheet
-                downloadConfig(context, app, v)
-            })
+                busy = true; error = null
+                scope.launch {
+                    try { downloadConfig(context, app, v) } catch (e: Exception) { error = e.friendly() } finally { busy = false }
+                }
+            }, enabled = !busy)
         }
         if (canEdit) BigButton("Save a new version", { editing = true })
     }
 }
 
-private fun downloadConfig(context: android.content.Context, app: WireTrackApp, cfg: ItemConfig) {
-    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-        runCatching {
-            val dir = java.io.File(context.cacheDir, "media").apply { mkdirs() }
-            val out = java.io.File(dir, cfg.filename.ifBlank { "${cfg.name}.txt" })
-            app.api.client.newCall(okhttp3.Request.Builder().url(app.api.configDownloadUrl(cfg.id)).build()).execute().use { r ->
-                out.outputStream().use { r.body.byteStream().copyTo(it) }
-            }
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", out)
-            context.startActivity(android.content.Intent.createChooser(
-                android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/octet-stream")
-                    .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Save or send ${cfg.filename}")
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+private suspend fun downloadConfig(context: android.content.Context, app: WireTrackApp, cfg: ItemConfig) {
+    val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val dir = java.io.File(context.cacheDir, "media").apply { mkdirs() }
+        // Only the last part of the name: it was chosen on someone else's device
+        java.io.File(dir, java.io.File(cfg.filename.ifBlank { "${cfg.name}.txt" }).name).also { fetchTo(app, app.api.configDownloadUrl(cfg.id), it) }
     }
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", out)
+    context.startActivity(android.content.Intent.createChooser(
+        android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/octet-stream")
+            .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Save or send ${cfg.filename}"))
 }

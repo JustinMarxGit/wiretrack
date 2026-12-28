@@ -1,0 +1,3 @@
+Nothing gets lost: unsent work survives being signed out and is only ever sent under your own name. Refused changes can be read and tried again.
+Forms ask before throwing away changes, and the app reopens where you were. Amounts accept a comma. Opened documents work offline. Better with screen readers.
+Safer sign-in and copied passwords. Update the server first.

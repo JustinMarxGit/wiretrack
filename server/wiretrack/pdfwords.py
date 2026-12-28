@@ -22,6 +22,7 @@ log = logging.getLogger("wiretrack")
 
 MAX_PAGES = 500
 OCR_DPI = 250
+OCR_MAX_PIXELS = 40_000_000  # an A3 page at 250 dpi is 12 million
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdfwords")
 _pdfium = threading.Lock()  # pdfium isn't thread-safe
 _busy: set[uuid.UUID] = set()
@@ -134,25 +135,31 @@ def extract(path_or_bytes, ocr: bool = True) -> list[dict]:
     pages = []
     with _pdfium:
         pdf = pdfium.PdfDocument(path_or_bytes)
-        try:
-            for n in range(min(len(pdf), MAX_PAGES)):
+        count = min(len(pdf), MAX_PAGES)
+    try:
+        for n in range(count):
+            # Only while pdfium works on this page. OCR takes seconds a page, and everything else that opens a PDF
+            # (a job report on someone's phone) would wait for the whole manual
+            with _pdfium:
                 page = pdf[n]
                 try:
                     w, h = page.get_size()
                     words = _text_words(page, pdfium_c)
                     picture = None
                     if ocr and len(words) < 3 and ocr_available():
-                        picture = page.render(scale=OCR_DPI / 72).to_pil()
+                        # A page can claim to be metres wide; don't make a picture that fills the memory
+                        scale = min(OCR_DPI / 72, (OCR_MAX_PIXELS / max(w * h, 1)) ** 0.5)
+                        picture = page.render(scale=scale).to_pil()
                 finally:
                     page.close()
-                if picture is not None:
-                    # OCR outside the lock would be nicer, but it's one worker anyway
-                    try:
-                        words = _ocr(picture) or words
-                    except Exception:
-                        log.warning("OCR failed on page %d", n + 1, exc_info=True)
-                pages.append({"w": round(w, 1), "h": round(h, 1), "words": words})
-        finally:
+            if picture is not None:
+                try:
+                    words = _ocr(picture) or words
+                except Exception:
+                    log.warning("OCR failed on page %d", n + 1, exc_info=True)
+            pages.append({"w": round(w, 1), "h": round(h, 1), "words": words})
+    finally:
+        with _pdfium:
             pdf.close()
     return pages
 

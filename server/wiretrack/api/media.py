@@ -9,6 +9,7 @@ import os
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -17,8 +18,8 @@ from pydantic import BaseModel
 from .. import audit, config
 from ..auth import CurrentCaller, client_ip, now, requires
 from ..db import DB
-from ..errors import ApiError, bad_request, forbidden, not_found
-from ..models import Media
+from ..errors import ApiError, bad_request, conflict, forbidden, not_found
+from ..models import Item, Media, Ticket
 from .work import _ticket, media_json, tombstone
 
 router = APIRouter(prefix="/api")
@@ -49,6 +50,26 @@ def sniff(head: bytes) -> tuple[str, str, str] | None:
     return None
 
 
+def content_disposition(how: str, name: str) -> str:
+    """The header that names a download. Headers are Latin-1, so any other letters go in the filename* form."""
+    name = "".join(ch for ch in name if ch.isalnum() or ch in "._- (),").strip() or "file"
+    plain = name.encode("ascii", "replace").decode().replace("?", "_")
+    return f'{how}; filename="{plain}"' + ("" if plain == name else f"; filename*=UTF-8''{quote(name)}")
+
+
+def is_mounted(mount: str | Path) -> bool:
+    """Whether something is really mounted there. A systemd automount always is, even with the NAS switched off."""
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return os.path.ismount(mount)
+    for line in lines:
+        before, _, after = line.partition(" - ")
+        if before.split()[4] == str(mount) and after.split()[0] != "autofs":
+            return True
+    return False
+
+
 def media_root() -> Path:
     return config.MEDIA_DIR
 
@@ -62,7 +83,7 @@ def check_storage() -> Path:
             os.listdir(mount)  # wakes the automount
         except OSError:
             pass
-        if not os.path.ismount(mount):
+        if not is_mounted(mount):
             raise ApiError(503, "storage_unavailable",
                            "The file storage (NAS) isn't connected right now. Try again in a minute.")
     try:
@@ -192,6 +213,8 @@ def upload(ticket_id: uuid.UUID, c: requires("tickets.edit"), request: Request, 
            longitude: float | None = Form(default=None), duration_ms: int | None = Form(default=None)):
     t = _ticket(s, c, ticket_id)
     if id and (existing := s.get(Media, id)):
+        if existing.ticket_id != t.id:
+            raise conflict("That id is already used.", "id_taken")
         return media_json(existing)  # the phone retried an upload that already arrived
     m = store(c, Path("tickets") / t.number, file, thumb, id or uuid.uuid4(), ticket_id=t.id)
     m.duration_ms = duration_ms if m.kind == "video" else None
@@ -252,7 +275,7 @@ def rotate_media(media_id: uuid.UUID, body: RotateBody, c: CurrentCaller, s: DB)
     src = root / m.path
     _upright(src)
     # Pillow turns anticlockwise for positive angles
-    turn = {90: Image.Transpose.ROTATE_270, 270: Image.Transpose.ROTATE_270, -90: Image.Transpose.ROTATE_90,
+    turn = {90: Image.Transpose.ROTATE_270, 270: Image.Transpose.ROTATE_90, -90: Image.Transpose.ROTATE_90,
             180: Image.Transpose.ROTATE_180}[body.degrees]
     with Image.open(src) as im:
         fmt = im.format
@@ -280,6 +303,9 @@ def delete_media(media_id: uuid.UUID, c: CurrentCaller, request: Request, s: DB)
     if m.uploaded_by != c.user.id and not c.has("tickets.delete" if m.ticket_id else "inventory.delete"):
         raise forbidden("You can only remove photos and videos you added.")
     tombstone(s, "media", m.id)
+    # So phones fetch the ticket or item again, without the photo
+    if parent := s.get(Ticket, m.ticket_id) if m.ticket_id else s.get(Item, m.item_id):
+        parent.updated_at = now()
     audit.record(s, "media_deleted", actor=c.user, ip=client_ip(request), target_type="ticket",
                  target_id=m.ticket_id, kind=m.kind)
     s.delete(m)

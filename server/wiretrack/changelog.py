@@ -5,6 +5,27 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.14.0",
+        "title": "Nothing gets lost, and safer all round",
+        "items": [
+            "Work that waits for signal stays on the phone if you're signed out, and is sent once you sign in again: "
+            "never under someone else's name, and never twice.",
+            "If the server refuses a change, you can still read it, try it again or delete it (More → Working "
+            "offline).",
+            "Leaving a form with changes asks first, and the app comes back to the same screen after Android closed "
+            "it, for example while you took a photo.",
+            "Amounts can be typed with a comma (0,5), and an empty amount no longer means all of it. Deleting a "
+            "ticket puts its parts back in stock.",
+            "Documents you opened before also open without signal. Deleting to-dos, time and recurring tickets asks "
+            "for a second tap.",
+            "Buttons, colours and text boxes have names for screen readers.",
+            "Safer: tighter limits on guessing passwords and codes, copied passwords stay out of Android's preview, "
+            "and tickets you may not see can't be reached another way.",
+            "Backups and server updates: a restore works completely or changes nothing, and an update that fails "
+            "puts the old version and its database back.",
+        ],
+    },
+    {
         "version": "0.13.0",
         "title": "The whole app, tidier",
         "items": [

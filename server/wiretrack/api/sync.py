@@ -17,12 +17,12 @@ Each page answers {rows, next, more}: store the rows, then ask again with since=
 import uuid
 
 from fastapi import APIRouter, Query
-from sqlalchemy import func, or_, select, union_all
+from sqlalchemy import func, or_, select, text, union_all
 from sqlalchemy.orm import Session
 
 from ..auth import Caller, CurrentCaller
 from ..db import DB
-from ..errors import bad_request
+from ..errors import ApiError, bad_request
 from ..models import (
     Item,
     Media,
@@ -42,6 +42,24 @@ from . import inventory, plan, time, work
 router = APIRouter(prefix="/api/sync")
 
 MAX_PAGE = 500
+
+
+# The key bump_rev() (migration 0011) locks while a change is on its way, with the rev it started from
+REV_LOCK = 0x57545256
+
+
+def ceiling(s: Session) -> int:
+    """The highest rev that's safe to hand out.
+
+    Revs are given out when a row changes but show up when its transaction commits, so a slow change can appear below
+    ones already sent, and a phone past that point would never ask for it. Anything above the oldest change still on
+    its way waits for the next sync. The order matters: the sequence first, then the locks, then the rows.
+    """
+    top = s.scalar(text("SELECT last_value FROM sync_rev"))
+    oldest = s.scalar(text("SELECT min(objid::bigint) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 "
+                           "AND classid::bigint = :key AND database = (SELECT oid FROM pg_database WHERE "
+                           "datname = current_database())"), {"key": REV_LOCK})
+    return min(top, oldest) if oldest is not None else top
 
 
 def _page(rows: list, revs: list[int], since: int, limit: int) -> dict:
@@ -64,7 +82,7 @@ def _ticket_rows(s: Session, c: Caller, ids) -> list[dict]:
     for tid in ids:
         try:
             out.append(work.get_ticket(tid, c, s))
-        except Exception:
+        except ApiError:
             continue  # gone, or no longer visible
     return out
 
@@ -80,14 +98,16 @@ def sync_tickets(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(def
         except ValueError:
             raise bad_request("Those ticket ids aren't valid.")
         return {"rows": _ticket_rows(s, c, wanted), "next": since, "more": False}
+    top = ceiling(s)
     # The highest rev of each ticket and of everything on it, for tickets that changed since
     parts = union_all(
-        select(Ticket.id.label("tid"), Ticket.rev.label("rev")).where(Ticket.rev > since),
-        select(Note.ticket_id, Note.rev).where(Note.rev > since),
-        select(Media.ticket_id, Media.rev).where(Media.rev > since, Media.ticket_id.is_not(None)),
-        select(TicketEvent.ticket_id, TicketEvent.rev).where(TicketEvent.rev > since),
-        select(TicketLink.from_id, TicketLink.rev).where(TicketLink.rev > since),
-        select(TicketLink.to_id, TicketLink.rev).where(TicketLink.rev > since),
+        select(Ticket.id.label("tid"), Ticket.rev.label("rev")).where(Ticket.rev > since, Ticket.rev <= top),
+        select(Note.ticket_id, Note.rev).where(Note.rev > since, Note.rev <= top),
+        select(Media.ticket_id, Media.rev).where(Media.rev > since, Media.rev <= top,
+                                                    Media.ticket_id.is_not(None)),
+        select(TicketEvent.ticket_id, TicketEvent.rev).where(TicketEvent.rev > since, TicketEvent.rev <= top),
+        select(TicketLink.from_id, TicketLink.rev).where(TicketLink.rev > since, TicketLink.rev <= top),
+        select(TicketLink.to_id, TicketLink.rev).where(TicketLink.rev > since, TicketLink.rev <= top),
     ).subquery()
     changed = (select(parts.c.tid, func.max(parts.c.rev).label("rev")).group_by(parts.c.tid)
                .order_by(func.max(parts.c.rev)).limit(limit))
@@ -107,7 +127,8 @@ def sync_ticket_ids(c: CurrentCaller, s: DB):
 def sync_sites(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(default=MAX_PAGE, ge=1, le=MAX_PAGE)):
     if not c.has("sites.view"):
         return {"rows": [], "next": since, "more": False}
-    sites = s.scalars(select(Site).where(Site.rev > since).order_by(Site.rev).limit(limit)).all()
+    sites = s.scalars(select(Site).where(Site.rev > since, Site.rev <= ceiling(s))
+                      .order_by(Site.rev).limit(limit)).all()
     return _page([work.site_json(x) for x in sites], [x.rev for x in sites], since, limit)
 
 
@@ -115,9 +136,11 @@ def sync_sites(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(defau
 def sync_items(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(default=200, ge=1, le=MAX_PAGE)):
     if not c.has("inventory.view"):
         return {"rows": [], "next": since, "more": False}
+    top = ceiling(s)
     parts = union_all(
-        select(Item.id.label("iid"), Item.rev.label("rev")).where(Item.rev > since),
-        select(Media.item_id, Media.rev).where(Media.rev > since, Media.item_id.is_not(None)),
+        select(Item.id.label("iid"), Item.rev.label("rev")).where(Item.rev > since, Item.rev <= top),
+        select(Media.item_id, Media.rev).where(Media.rev > since, Media.rev <= top,
+                                                  Media.item_id.is_not(None)),
     ).subquery()
     rows = s.execute(select(parts.c.iid, func.max(parts.c.rev).label("rev")).group_by(parts.c.iid)
                      .order_by(func.max(parts.c.rev)).limit(limit)).all()
@@ -125,7 +148,7 @@ def sync_items(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(defau
     for r in rows:
         try:
             out.append(inventory.get_item(r.iid, c, s))
-        except Exception:
+        except ApiError:
             continue
     return _page(out, [r.rev for r in rows], since, limit)
 
@@ -134,7 +157,7 @@ def sync_items(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(defau
 def sync_time(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(default=MAX_PAGE, ge=1, le=MAX_PAGE)):
     if not c.has("time.track"):
         return {"rows": [], "next": since, "more": False}
-    q = select(TimeEntry).where(TimeEntry.rev > since)
+    q = select(TimeEntry).where(TimeEntry.rev > since, TimeEntry.rev <= ceiling(s))
     if not c.has("time.view_all"):
         q = q.where(TimeEntry.user_id == c.user.id)
     entries = list(s.scalars(q.order_by(TimeEntry.rev).limit(limit)))
@@ -143,13 +166,14 @@ def sync_time(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(defaul
 
 @router.get("/todos")
 def sync_todos(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(default=MAX_PAGE, ge=1, le=MAX_PAGE)):
-    todos = list(s.scalars(select(Todo).where(Todo.user_id == c.user.id, Todo.rev > since)
+    todos = list(s.scalars(select(Todo).where(Todo.user_id == c.user.id, Todo.rev > since, Todo.rev <= ceiling(s))
                            .order_by(Todo.rev).limit(limit)))
     return _page(plan.todos_json(s, todos), [t.rev for t in todos], since, limit)
 
 
 @router.get("/deleted")
 def sync_deleted(c: CurrentCaller, s: DB, since: int = 0, limit: int = Query(default=MAX_PAGE, ge=1, le=MAX_PAGE)):
-    rows = s.scalars(select(Tombstone).where(Tombstone.rev > since).order_by(Tombstone.rev).limit(limit)).all()
+    rows = s.scalars(select(Tombstone).where(Tombstone.rev > since, Tombstone.rev <= ceiling(s))
+                     .order_by(Tombstone.rev).limit(limit)).all()
     return _page([{"table": r.table, "id": str(r.row_id)} for r in rows], [r.rev for r in rows], since, limit)
 

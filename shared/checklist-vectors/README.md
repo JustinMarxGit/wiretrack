@@ -44,6 +44,7 @@ text, case-insensitively. `yes_no` answers are `"yes"`/`"no"`, `check` answers `
 `contains` checks a multi answer (list) for a value, or text for a substring.
 Anything not answered is "empty": every comparison with it is false except `empty`
 (true) and `ne` (true). A repeat's count is clamped to 0..50; not answered means 0.
+A checklist stops at 5000 rows (headings, rounds and steps together) and is never complete when it gets there.
 
 Validation: ids are unique; conditions only use steps that come earlier and aren't inside a
 repeat the condition is outside of; choice/multi steps have options; nesting is at most 8 deep.

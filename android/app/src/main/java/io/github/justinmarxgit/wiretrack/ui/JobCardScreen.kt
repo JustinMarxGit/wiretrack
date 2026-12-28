@@ -98,7 +98,7 @@ fun JobCardScreen(app: WireTrackApp, ticketId: String, number: String, open: (Su
             dismissButton = { TextButton(onClick = { editingNote = null }) { Text("Cancel") } })
     }
 
-    Page("Job card $number", onBack = onBack, actions = {
+    Page("Job card $number", onBack = guardedBack(ready = data != null, now = card(), saved = data, onBack = onBack), actions = {
         TextButton(enabled = data?.edited == true && !busy, onClick = {
             scope.launch { try { load(app.api.resetJobCard(ticketId)) } catch (e: Exception) { error = e.friendly() } }
         }) { Text("Reset") }

@@ -5,28 +5,37 @@ Free, open-source tickets and inventory for installation electricians, built for
 WireTrack runs on your own server (a Proxmox LXC or VM) and talks to an Android app that works
 on site with or without signal. It is GPL-3.0 licensed and has no tracking, ads or cloud account.
 
-> **Status: early development (v0.1).** The server, sign-in and user control are done. The Android
-> app, tickets, inventory, checklists and time tracking are being built. See the [roadmap](#roadmap).
+> **Status: in active development.** The server and the Android app work together today, and every
+> release can update from the one before it. Before 1.0, expect things to keep moving. See the
+> [roadmap](#roadmap) for what's next.
 
-## What it will do
+<p>
+  <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/1_tickets.png" width="24%" alt="Ticket list">
+  <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/2_ticket.png" width="24%" alt="A ticket">
+  <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/3_inventory.png" width="24%" alt="Inventory">
+  <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/5_time.png" width="24%" alt="Time">
+</p>
 
-- **Tickets** numbered by day (`20261129-1`, `20261129-2`, …) with a title, short description,
-  internal notes, photos and videos taken in the app or picked from the phone.
-- **Work locations.** Walk onto a job site and the app filters tickets and inventory to that site
-  automatically.
-- **Time on site.** The app quietly notes how long you were at a site and offers it as a time
-  entry when you log hours on a ticket.
-- **One big inventory.** Any part or device, optional serial numbers, categories you add as you go,
-  device configurations (files or text, with history), allocation to tickets, and a record of what was
-  installed where. Filter by ticket number, site, category, status, serial and more.
+## What it does
+
+- **Tickets** numbered by day (`20261129-1`, `20261129-2`, …) with notes, photos and videos, priorities,
+  your own statuses, and a PDF job report to send to the customer.
+- **Teams.** Queues for tickets waiting on a team, rules that move tickets by themselves, and limits on
+  who can set each status and what a ticket needs first.
+- **Sites.** Arrive at a job site and the app shows that site's tickets first.
+- **Inventory.** Any part or device, with optional serial numbers, categories you add as you go, saved
+  configurations with their history, and a record of what was installed where.
 - **Checklists with real logic**: and/or/not, if / else if / else, repeat per circuit or string.
-  Templates attach to categories or single items, and can be created while you add an item.
-- **Your look.** Each person picks their colours, fonts and layout.
-- **User control.** A global admin, custom roles, two-step sign-in, single sign-on (NetBird,
-  Authentik, Keycloak, Zitadel, Entra ID, Google, any OpenID Connect provider) and an audit log.
-  Nobody gets in unless an admin allows it.
-- **Works offline.** Everything is saved on the phone first and syncs when there's signal.
-- **Get the app from F-Droid** (planned), IzzyOnDroid or GitHub releases.
+- **Time.** A timer per ticket, and optional time on site: the app notices how long you were there and
+  offers it as a time entry.
+- **Plan.** To-dos, a calendar, reminders and recurring tickets.
+- **Works offline.** What you can see is kept on the phone. Changes made without signal are sent when
+  the connection is back.
+- **Your look.** Each person picks their colours, fonts and text size, with a gloves mode for big buttons.
+- **User control.** Custom roles, two-step sign-in, single sign-on (NetBird, Authentik, Keycloak,
+  Zitadel, Entra ID, Google, any OpenID Connect provider) and an audit log. Nobody gets in unless an
+  admin allows it.
+- **Web admin** at `/admin` for people, roles, sign-in, workflow and server updates.
 
 ## Install the server
 
@@ -72,11 +81,11 @@ Unattended installs: every question can be preset with an environment variable. 
 
 ## Install the app
 
-The Android app is in early testing. Until it's on F-Droid:
+Until the app is on F-Droid:
 
 1. Install [Obtainium](https://github.com/ImranR98/Obtainium) (free, open source) on your phone.
-2. Add the app with the URL `https://github.com/JustinMarxGit/wiretrack` and turn on
-   **Include prereleases**. Obtainium installs WireTrack and keeps it up to date.
+2. Add the app with the URL `https://github.com/JustinMarxGit/wiretrack`. Obtainium installs
+   WireTrack and keeps it up to date.
 3. Open WireTrack, enter your server's address and sign in.
 
 Or download `WireTrack-*.apk` from [Releases](https://github.com/JustinMarxGit/wiretrack/releases) and open it.
@@ -103,21 +112,26 @@ python3.12 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
 ../.venv/bin/ruff check .
 ```
 
-The API is documented at `/api/docs` on a running server. `server/bench/api_bench.py` measures
+`requirements.txt` pins every package to an exact version and checksum, and is made from `requirements.in`.
+The command to refresh it (for security fixes in those packages) is at the top of `requirements.in`.
+
+The Android app builds with JDK 17 and the Android SDK:
+
+```bash
+cd android
+./gradlew assembleDebug testDebugUnitTest
+```
+
+The API is documented at `/api/docs` on a server started with `WIRETRACK_API_DOCS=1` (off by default). `server/bench/api_bench.py` measures
 throughput and latency.
 
 ## Roadmap
 
-| Version | What |
-| --- | --- |
-| 0.1 | Server, installer, storage and backups, users, roles, 2FA, SSO, audit log |
-| 0.2 | Tickets, work locations, notes, photos and videos; Android app (online) |
-| 0.3 | Offline app with background sync |
-| 0.4 | Inventory: allocation, installed-where, categories, configs, filters |
-| 0.5 | Checklists with logic, created anywhere |
-| 0.6 | Site detection, auto-filter, time on site, time entries |
-| 0.7 | Per-person look: colours, fonts, layouts |
-| 1.0 | F-Droid release |
+Done so far: the server and installer, tickets and sites, inventory, checklists, time and time on site,
+personal looks, team queues and workflow rules, and full offline use. What changed in each version is on
+the [releases page](https://github.com/JustinMarxGit/wiretrack/releases).
+
+Next: **1.0**, with the app on F-Droid.
 
 ## License
 

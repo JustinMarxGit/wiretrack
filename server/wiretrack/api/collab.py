@@ -17,7 +17,8 @@ from .. import activity, audit, report, settings, workflow
 from ..auth import Caller, client_ip, now, requires
 from ..db import DB
 from ..errors import ApiError, bad_request, forbidden, not_found
-from ..models import Setting, Ticket, TicketEvent, TicketLink, User
+from ..models import Setting, Ticket, TicketLink, User
+from .media import content_disposition
 from .work import (
     PRIORITIES,
     NewTicket,
@@ -28,6 +29,7 @@ from .work import (
     closing_status,
     create_ticket,
     record_changes,
+    stand_alone,
     status_label,
     statuses,
 )
@@ -103,6 +105,8 @@ def put_ticket_settings(body: StatusesBody, c: requires("settings.manage"), requ
         row.value = value
     else:
         s.add(Setting(key="tickets", value=value))
+    if gone := set(old) - keys:
+        workflow.drop_statuses(s, gone, {k: v for k, v in body.replace.items() if v in keys})
     audit.record(s, "ticket_statuses_changed", actor=c.user, ip=client_ip(request),
                  statuses=[x["label"] for x in out])
     return {"statuses": out}
@@ -227,15 +231,7 @@ def separate(ticket_id: uuid.UUID, c: requires("tickets.edit"), s: DB):
     if t.absorbed_into_id is None:
         raise bad_request("This ticket wasn't absorbed.")
     main = s.get(Ticket, t.absorbed_into_id)
-    last = s.scalar(select(TicketEvent).where(TicketEvent.ticket_id == t.id, TicketEvent.action == "absorbed_into")
-                    .order_by(TicketEvent.created_at.desc()).limit(1))
-    was = (last.details.get("was") if last else None) or "open"
-    keys = {st["key"] for st in statuses(s)}
-    t.status = was if was in keys else next(st["key"] for st in statuses(s) if not st["closed"])
-    t.closed_at = now() if t.status in closed_keys(s) else None
-    t.absorbed_into_id = None
-    t.updated_at = now()
-    activity.event(s, t, c.user, "separated", number=main.number if main else None)
+    stand_alone(s, c, t, main)
     if main:
         activity.event(s, main, c.user, "separated_out", ticket_id=str(t.id), number=t.number)
     s.flush()
@@ -280,6 +276,7 @@ def unlink(link_id: uuid.UUID, c: requires("tickets.edit"), s: DB):
     a, b = _ticket(s, c, lk.from_id), _ticket(s, c, lk.to_id)
     activity.event(s, a, c.user, "unlinked", number=b.number)
     activity.event(s, b, c.user, "unlinked", number=a.number)
+    a.updated_at = b.updated_at = now()
     s.delete(lk)
     return {"ok": True}
 
@@ -319,31 +316,32 @@ def bulk(body: BulkBody, c: requires("tickets.edit"), s: DB):
     results = []
     for tid in dict.fromkeys(body.ids):
         try:
-            t = _ticket(s, c, tid)
-            if body.status:
-                workflow.check(s, c, t, body.status)
-            before = {"status": t.status, "priority": t.priority, "assignee_id": t.assignee_id,
-                      "site_id": t.site_id, "due": (t.due_date, t.due_time), "tags": list(t.tags),
-                      "title": t.title, "description": t.description}
-            if body.status:
-                t.status = body.status
-                closed = closed_keys(s)
-                if t.status in closed and t.closed_at is None:
-                    t.closed_at = now()
-                elif t.status not in closed:
-                    t.closed_at = None
-            if body.priority:
-                t.priority = body.priority
-            if body.add_tags or body.remove_tags:
-                tags = [x for x in t.tags if x not in body.remove_tags]
-                tags += [x.strip() for x in body.add_tags if x.strip() and x.strip() not in tags]
-                t.tags = tags[:20]
-            record_changes(s, c, t, before)
-            # Sent last, so the receiver gets one "sent you" line, not a line per change as well
-            if body.assignee_id:
-                _send(s, c, t, body.assignee_id, body.message or "")
-            t.updated_at = now()
-            s.flush()
+            with s.begin_nested():  # all of a ticket's changes, or none of them
+                t = _ticket(s, c, tid)
+                if body.status:
+                    workflow.check(s, c, t, body.status)
+                before = {"status": t.status, "priority": t.priority, "assignee_id": t.assignee_id,
+                          "site_id": t.site_id, "due": (t.due_date, t.due_time), "tags": list(t.tags),
+                          "title": t.title, "description": t.description}
+                if body.status:
+                    t.status = body.status
+                    closed = closed_keys(s)
+                    if t.status in closed and t.closed_at is None:
+                        t.closed_at = now()
+                    elif t.status not in closed:
+                        t.closed_at = None
+                if body.priority:
+                    t.priority = body.priority
+                if body.add_tags or body.remove_tags:
+                    tags = [x for x in t.tags if x not in body.remove_tags]
+                    tags += [x.strip() for x in body.add_tags if x.strip() and x.strip() not in tags]
+                    t.tags = tags[:20]
+                record_changes(s, c, t, before)
+                # Sent last, so the receiver gets one "sent you" line, not a line per change as well
+                if body.assignee_id:
+                    _send(s, c, t, body.assignee_id, body.message or "")
+                t.updated_at = now()
+                s.flush()
             results.append({"id": str(tid), "ok": True, "number": t.number})
         except ApiError as e:
             results.append({"id": str(tid), "ok": False, "message": e.detail.get("message", "Not allowed.")})
@@ -379,7 +377,7 @@ def job_report(ticket_id: uuid.UUID, c: requires("tickets.view"), s: DB, photos:
     pdf = report.build(s, t, status_label(s, t.status), photos=photos, notes=notes, card=card)
     name = report.filename(t, card)
     return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="{name}"'})
+                    headers={"Content-Disposition": content_disposition("inline", name)})
 
 
 @router.get("/tickets/{ticket_id}/jobcard")

@@ -58,7 +58,7 @@ class PlanAlarms(private val app: WireTrackApp) {
         val settings = app.looks.plan.value
         val kept = kept()
         // Morning summary: the next time it's that time
-        cancel(MORNING_ID)
+        cancel(MORNING_ID, ACTION_MORNING)
         settings.morning?.let { m ->
             val at = runCatching { LocalTime.parse(m) }.getOrNull() ?: return@let
             var next = LocalDateTime.of(LocalDate.now(), at)
@@ -67,7 +67,7 @@ class PlanAlarms(private val app: WireTrackApp) {
         }
         // Before each timed to-do (not done yet)
         val old = store.getStringSet("scheduled", emptySet())!!
-        old.forEach { cancel(it.hashCode()) }
+        old.forEach { cancel(it.hashCode(), ACTION_BEFORE) }
         val now = LocalDateTime.now()
         val ids = mutableSetOf<String>()
         settings.beforeMinutes?.let { before ->
@@ -97,14 +97,15 @@ class PlanAlarms(private val app: WireTrackApp) {
         else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, p)
     }
 
-    private fun cancel(id: Int) {
-        PendingIntent.getBroadcast(app, id, Intent(app, PlanAlarmReceiver::class.java),
+    // Android only finds the alarm again when the action is the one it was set with
+    private fun cancel(id: Int, action: String) {
+        PendingIntent.getBroadcast(app, id, Intent(app, PlanAlarmReceiver::class.java).setAction(action),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)?.let { alarms.cancel(it) }
     }
 
     fun signedOut() {
-        cancel(MORNING_ID)
-        store.getStringSet("scheduled", emptySet())!!.forEach { cancel(it.hashCode()) }
+        cancel(MORNING_ID, ACTION_MORNING)
+        store.getStringSet("scheduled", emptySet())!!.forEach { cancel(it.hashCode(), ACTION_BEFORE) }
         store.edit().clear().apply()
     }
 

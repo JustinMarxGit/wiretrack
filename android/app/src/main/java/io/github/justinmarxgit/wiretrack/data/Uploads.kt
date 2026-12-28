@@ -49,11 +49,15 @@ class Uploads(private val context: Context, private val api: Api) {
         /** The copy in the app's own storage (null while it's being made) */
         val src: String? = null,
         val mime: String? = null,
+        /** The server won't take it (not a photo, the ticket is gone): only sent again when asked to */
+        val refused: Boolean = false,
+        val account: String? = null,
     )
 
     @Serializable
     private data class Saved(val id: String, val owner: String, val target: String, val src: String, val video: Boolean,
-                             val mime: String? = null, val error: String? = null)
+                             val mime: String? = null, val error: String? = null, val refused: Boolean = false,
+                             val account: String? = null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
@@ -67,16 +71,33 @@ class Uploads(private val context: Context, private val api: Api) {
     private val _finished = MutableStateFlow(0)
     val finished: StateFlow<Int> = _finished.asStateFlow()
 
+    /** Files of someone who was signed in here before: kept for them, not shown, not sent. */
+    private var held: List<Item> = emptyList()
+
     init {
-        // What was still waiting when the app was last closed
+        resume()
+    }
+
+    /** Carries on with what was still waiting: when the app was last closed, or when this person's session ended. */
+    @Synchronized
+    fun resume() {
+        val account = api.account
         val restored = runCatching { json.decodeFromString<List<Saved>>(saved.readText()) }.getOrDefault(emptyList())
             .filter { File(it.src).exists() }
-            .map { Item(it.id, it.owner, it.target, Uri.fromFile(File(it.src)), it.video, error = it.error, src = it.src, mime = it.mime) }
-        if (restored.isNotEmpty()) {
-            _items.value = restored
-            restored.forEach { run(it) }
-            UploadWorker.start(context)
+            .map { Item(it.id, it.owner, it.target, Uri.fromFile(File(it.src)), it.video, error = it.error, src = it.src,
+                mime = it.mime, refused = it.refused, account = it.account ?: account) }
+        val (mine, others) = restored.partition { it.account == null || it.account == account }
+        held = others
+        val known = _items.value.map { it.id }.toSet()
+        _items.update { list ->
+            list.map { it.copy(account = it.account ?: account) }.filter { it.account == null || it.account == account } +
+                mine.filter { it.id !in known }
         }
+        if (account == null) return
+        save()  // photos from before 0.14 now say whose they are
+        val waiting = _items.value.filter { it.src != null && !it.refused }
+        waiting.forEach { run(it) }
+        if (waiting.isNotEmpty()) UploadWorker.start(context)
     }
 
     fun add(ticketId: String, uri: Uri, video: Boolean) = add(ticketId, "/api/tickets/$ticketId/media", uri, video)
@@ -84,7 +105,7 @@ class Uploads(private val context: Context, private val api: Api) {
     fun addToItem(itemId: String, uri: Uri, video: Boolean) = add(itemId, "/api/items/$itemId/media", uri, video)
 
     private fun add(ownerId: String, target: String, uri: Uri, video: Boolean) {
-        val item = Item(UUID.randomUUID().toString(), ownerId, target, uri, video)
+        val item = Item(UUID.randomUUID().toString(), ownerId, target, uri, video, account = api.account)
         _items.update { it + item }
         scope.launch {
             // Copied now, while the app may still read it
@@ -105,12 +126,12 @@ class Uploads(private val context: Context, private val api: Api) {
     fun retry(id: String) {
         val item = _items.value.firstOrNull { it.id == id } ?: return
         if (item.src == null) return  // still being copied, or the copy failed: nothing to send
-        set(id) { it.copy(error = null, progress = 0f) }
+        set(id) { it.copy(error = null, progress = 0f, refused = false) }
         run(item)
     }
 
     /** Back online: everything that failed goes again. */
-    fun retryFailed() = _items.value.filter { it.error != null }.forEach { retry(it.id) }
+    fun retryFailed() = _items.value.filter { it.error != null && !it.refused }.forEach { retry(it.id) }
 
     fun dismiss(id: String) {
         _items.value.firstOrNull { it.id == id }?.src?.let { File(it).delete() }
@@ -121,18 +142,31 @@ class Uploads(private val context: Context, private val api: Api) {
     /** Waits until nothing is uploading; true if everything went (nothing left with an error). */
     suspend fun drain(): Boolean {
         while (_items.value.any { it.error == null && !it.done }) kotlinx.coroutines.delay(1000)
-        return _items.value.isEmpty()
+        return _items.value.all { it.refused }
     }
 
-    /** Signed out: the queue and its copies go. */
-    fun clear() {
+    /** The session ended: nothing is sent until someone signs in, but the photos stay. */
+    fun pause() = UploadWorker.stop(context)
+
+    /** Signed out on purpose: this person's queue and its copies go ([everyone]: a wiped phone). */
+    fun clear(everyone: Boolean = false) {
+        val gone = _items.value + if (everyone) held else emptyList()
         _items.value = emptyList()
-        dir.listFiles()?.forEach { it.delete() }
+        if (everyone) {
+            held = emptyList()
+            dir.listFiles()?.forEach { it.delete() }
+        } else {
+            gone.forEach { File(dir, "${it.id}.src").delete() }
+            save()
+        }
         UploadWorker.stop(context)
     }
 
+    @Synchronized
     private fun save() {
-        val list = _items.value.mapNotNull { i -> i.src?.let { Saved(i.id, i.ticketId, i.target, it, i.video, i.mime, i.error) } }
+        val list = (_items.value + held).mapNotNull { i ->
+            i.src?.let { Saved(i.id, i.ticketId, i.target, it, i.video, i.mime, i.error, i.refused, i.account) }
+        }
         runCatching {
             val tmp = File(dir, "queue.json.tmp")
             tmp.writeText(json.encodeToString(list))
@@ -145,7 +179,12 @@ class Uploads(private val context: Context, private val api: Api) {
 
     private fun run(item: Item) = scope.launch {
         lock.withLock {
-            if (_items.value.none { it.id == item.id }) return@withLock  // dismissed while waiting
+            val now = _items.value.firstOrNull { it.id == item.id } ?: return@withLock  // dismissed, or already sent
+            if (now.refused || now.done) return@withLock
+            if (api.account == null) return@withLock set(item.id) { it.copy(error = "Waiting for you to sign in.") }
+            if (api.offline?.pendingFor(item.ticketId, "ticket")?.isNotEmpty() == true) {
+                return@withLock set(item.id) { it.copy(error = "Waiting for the new ticket to be sent first.") }
+            }
             val work = File(context.cacheDir, "upload").apply { mkdirs() }
             val main = File(work, "${item.id}.${if (item.video) "mp4" else "jpg"}")
             val thumb = File(work, "${item.id}-thumb.jpg")
@@ -169,7 +208,8 @@ class Uploads(private val context: Context, private val api: Api) {
                 item.src?.let { File(it).delete() }
                 save()
             } catch (e: Exception) {
-                set(item.id) { it.copy(error = e.friendly()) }
+                val refused = e is ApiException && !Refusal.passes(e.status, e.code)
+                set(item.id) { it.copy(error = e.friendly(), refused = refused) }
                 save()
             } finally {
                 main.delete()

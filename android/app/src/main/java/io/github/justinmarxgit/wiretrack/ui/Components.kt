@@ -1,6 +1,12 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.composed
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -245,7 +251,9 @@ fun LongTextField(value: String, onChange: (String) -> Unit, modifier: Modifier 
     val colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors()
     val stripe = MaterialTheme.colorScheme.primary
     androidx.compose.foundation.text.BasicTextField(
-        value = value, onValueChange = onChange, modifier = modifier.fillMaxWidth(), minLines = minLines,
+        value = value, onValueChange = onChange, minLines = minLines,
+        // Its name goes along for screen readers, as in Material's own text boxes
+        modifier = modifier.fillMaxWidth().then(if (label != null) Modifier.semantics(mergeDescendants = true) {} else Modifier),
         textStyle = (textStyle ?: MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
         interactionSource = interaction,
@@ -336,3 +344,53 @@ fun ActionIcon(label: String, icon: ImageVector, tint: Color? = null,
     }
 }
 
+
+// Not losing work, and not deleting by accident ---------------------------------------------------------
+
+/**
+ * Going back from a form with changes in it asks first. [now]: everything that can be changed; it's compared with how
+ * it was when the form became [ready] (and again when [saved] changes), or with [start] when that's given. Returns what the back arrow should do.
+ */
+@Composable
+fun guardedBack(ready: Boolean, now: Any?, saved: Any? = null, start: Any? = null, onBack: () -> Unit): () -> Unit {
+    var first by remember { mutableStateOf<Any?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(ready, saved) { first = if (ready) start ?: now else null }
+    val changed = ready && first != null && first != now
+    androidx.activity.compose.BackHandler(enabled = changed) { asking = true }
+    if (asking) androidx.compose.material3.AlertDialog(onDismissRequest = { asking = false },
+        title = { Text("Leave without saving?") },
+        text = { Text("What you changed here will be lost.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { asking = false; onBack() }) {
+            Text("Leave", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = false }) { Text("Keep editing") } })
+    return { if (changed) asking = true else onBack() }
+}
+
+/** Deletes on the second tap, so a slip of the thumb doesn't. */
+@Composable
+fun DeleteButton(label: String, sure: String = "Tap again to delete", enabled: Boolean = true, onDelete: () -> Unit) {
+    var asked by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(asked) { if (asked) { kotlinx.coroutines.delay(5000); asked = false } }
+    androidx.compose.material3.TextButton(enabled = enabled, onClick = { if (asked) { asked = false; onDelete() } else asked = true }) {
+        Text(if (asked) sure else label, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+/** What's left of typing in a number box. A comma is a decimal point too: many keyboards only offer that one. */
+fun numberText(s: String, minus: Boolean = false) =
+    s.replace(',', '.').filter { it in '0'..'9' || it == '.' || (minus && it == '-') }
+
+private val COLOUR_NAMES = mapOf("#E8A10F" to "Amber", "#1565C0" to "Blue", "#2E7D32" to "Green", "#8E244D" to "Dark red",
+    "#6A1B9A" to "Purple", "#00838F" to "Teal", "#D84315" to "Orange", "#6B6A64" to "Grey")
+
+/** A round colour to pick, big enough for a thumb and named for screen readers. */
+@Composable
+fun Swatch(hex: String, chosen: Boolean, onPick: () -> Unit) {
+    Box(Modifier.size(48.dp).selectable(chosen, role = Role.RadioButton, onClick = onPick)
+        .semantics { contentDescription = COLOUR_NAMES[hex.uppercase()] ?: hex }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).background(hexColor(hex), CircleShape), contentAlignment = Alignment.Center) {
+            if (chosen) Text("✓", color = Color.White)
+        }
+    }
+}

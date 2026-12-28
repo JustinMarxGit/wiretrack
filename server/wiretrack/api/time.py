@@ -16,9 +16,9 @@ from sqlalchemy.orm import Session
 from .. import activity, config, settings
 from ..auth import Caller, now, requires
 from ..db import DB
-from ..errors import bad_request, forbidden, not_found
+from ..errors import bad_request, conflict, forbidden, not_found
 from ..models import Site, SiteVisit, Ticket, TimeEntry, User
-from .work import _names, closed_keys, tombstone
+from .work import _names, _ticket, can_see, closed_keys, tombstone
 
 router = APIRouter(prefix="/api")
 
@@ -98,7 +98,7 @@ class EntryBody(BaseModel):
     source: str = "manual"
 
 
-def _check(s: Session, body: EntryBody) -> None:
+def _check(s: Session, c: Caller, body: EntryBody, old: TimeEntry | None = None) -> None:
     if body.source not in ("manual", "timer", "suggested"):
         raise bad_request("source must be manual, timer or suggested.")
     if body.started_at.tzinfo is None or (body.ended_at and body.ended_at.tzinfo is None):
@@ -110,8 +110,9 @@ def _check(s: Session, body: EntryBody) -> None:
             raise bad_request("One entry can be at most 24 hours. Split it over the days.", "too_long")
     if body.started_at > now() + timedelta(minutes=5):
         raise bad_request("That starts in the future.", "bad_times")
-    if body.ticket_id and s.get(Ticket, body.ticket_id) is None:
-        raise not_found("That ticket")
+    # An entry may keep a ticket that has since gone to someone else; a new one has to be theirs to see
+    if body.ticket_id and (old is None or old.ticket_id != body.ticket_id):
+        _ticket(s, c, body.ticket_id)
     if body.site_id and s.get(Site, body.site_id) is None:
         raise not_found("That site")
 
@@ -125,6 +126,8 @@ def _owner(c: Caller, user_id: uuid.UUID | None) -> uuid.UUID:
 
 
 def _stop_running(s: Session, user_id: uuid.UUID, at: datetime) -> None:
+    # One at a time per person, or two quick taps would both find nothing running and leave two timers going
+    s.execute(select(User.id).where(User.id == user_id).with_for_update())
     for e in s.scalars(select(TimeEntry).where(TimeEntry.user_id == user_id, TimeEntry.ended_at.is_(None))):
         e.ended_at = min(max(at, e.started_at), e.started_at + MAX_ENTRY)
         e.updated_at = now()
@@ -133,8 +136,10 @@ def _stop_running(s: Session, user_id: uuid.UUID, at: datetime) -> None:
 @router.post("/time", status_code=201)
 def create_entry(body: EntryBody, c: requires("time.track"), s: DB):
     if body.id and (existing := s.get(TimeEntry, body.id)):
+        if existing.user_id != c.user.id and not c.has("time.view_all"):
+            raise conflict("That id is already used.", "id_taken")
         return entries_json(s, [existing])[0]  # a retry from the phone
-    _check(s, body)
+    _check(s, c, body)
     owner = _owner(c, body.user_id)
     if body.ended_at is None:  # starting a timer stops the one already running
         _stop_running(s, owner, body.started_at)
@@ -164,7 +169,9 @@ def _entry(s: Session, c: Caller, entry_id: uuid.UUID) -> TimeEntry:
 @router.put("/time/{entry_id}")
 def update_entry(entry_id: uuid.UUID, body: EntryBody, c: requires("time.track"), s: DB):
     e = _entry(s, c, entry_id)
-    _check(s, body)
+    _check(s, c, body, e)
+    if body.ended_at is None and e.ended_at is not None:  # running again: only one timer runs at a time
+        _stop_running(s, e.user_id, now())
     e.ticket_id, e.site_id, e.started_at, e.ended_at = body.ticket_id, body.site_id, body.started_at, body.ended_at
     e.note = body.note.strip()
     e.updated_at = now()
@@ -293,11 +300,11 @@ def _subtract(span: tuple[datetime, datetime], taken: list[tuple[datetime, datet
     return pieces
 
 
-def suggestions_for(s: Session, user_id: uuid.UUID, day: date, site_id: uuid.UUID | None = None) -> list[dict]:
+def suggestions_for(s: Session, c: Caller, day: date, site_id: uuid.UUID | None = None) -> list[dict]:
     cfg = settings.get(s, "time")
     gap, shortest = timedelta(minutes=cfg["merge_gap_minutes"]), timedelta(minutes=cfg["min_visit_minutes"])
     lo, hi = _day_range(day, day)
-    at = now()
+    at, user_id = now(), c.user.id
     q = select(SiteVisit).where(SiteVisit.user_id == user_id, SiteVisit.entered_at < hi,
                                 or_(SiteVisit.left_at.is_(None), SiteVisit.left_at > lo))
     if site_id:
@@ -317,7 +324,7 @@ def suggestions_for(s: Session, user_id: uuid.UUID, day: date, site_id: uuid.UUI
     closed = closed_keys(s)
     open_tickets: dict[uuid.UUID, list[dict]] = {}
     for t in s.scalars(select(Ticket).where(Ticket.site_id.in_(by_site)).order_by(Ticket.number)):
-        if t.status not in closed:
+        if t.status not in closed and can_see(c, t, s):
             open_tickets.setdefault(t.site_id, []).append({"id": str(t.id), "number": t.number, "title": t.title})
     out = []
     for sid, spans in by_site.items():
@@ -334,13 +341,11 @@ def suggestions_for(s: Session, user_id: uuid.UUID, day: date, site_id: uuid.UUI
 def suggestions(c: requires("time.track"), s: DB, day: date | None = None, ticket_id: uuid.UUID | None = None,
                 site_id: uuid.UUID | None = None):
     if ticket_id:
-        t = s.get(Ticket, ticket_id)
-        if t is None:
-            raise not_found("That ticket")
+        t = _ticket(s, c, ticket_id)
         if t.site_id is None:
             return []
         site_id = t.site_id
-    return suggestions_for(s, c.user.id, day or now().astimezone(_tz()).date(), site_id)
+    return suggestions_for(s, c, day or now().astimezone(_tz()).date(), site_id)
 
 
 # Reports -------------------------------------------------------------------------------------------

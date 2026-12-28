@@ -17,6 +17,9 @@
 #   leaving it out asks for the NAS address and lists its shares)
 #   BACKUP (same|smb|nfs|path|local|none; same = the photos share)  BACKUP_SRC  SMB_USER  SMB_PASS  BASE_URL  PROXY
 #
+#   Better leave PW, ADMIN_PASSWORD and SMB_PASS out and type them when it asks: a command line with a password in
+#   it stays in your shell history.
+#
 #   e.g.  TYPE=vm CTID=120 NET=192.168.1.50/24 GATE=192.168.1.1 bash -c "$(curl -fsSL …/ct/wiretrack.sh)"
 set -Eeuo pipefail
 # pct exec passes the host's locale on; C.UTF-8 exists everywhere (en_US.UTF-8 may not in the guest)
@@ -58,8 +61,11 @@ msg_ok() { stop_spinner; printf "\r\e[K %s %s\n" "$CM" "${GN}$1${CL}"; }
 msg_error() { stop_spinner; printf "\r\e[K %s %s\n" "$CROSS" "${RD}$1${CL}"; }
 msg_warn() { stop_spinner; printf "\r\e[K %s %s\n" "${YW}!${CL}" "${YW}$1${CL}"; }
 
-LOG="/tmp/wiretrack-lxc-$$.log"
+LOG="$(mktemp /tmp/wiretrack-XXXXXX.log)"  # a new file only root can read, not a name someone could guess
 CREATED=""
+SECRET_FILE=""
+# A file with passwords in it never outlives the script, however it ends
+trap '[[ -z $SECRET_FILE ]] || rm -f "$SECRET_FILE"; [[ -s $LOG ]] || rm -f "$LOG"' EXIT
 STEP="starting"
 on_error() {
     local code=$? line=$1
@@ -102,6 +108,7 @@ preflight() {
     command -v pveversion >/dev/null || { msg_error "This isn't a Proxmox VE host (pveversion not found)."; exit 1; }
     [[ "$(dpkg --print-architecture)" == amd64 ]] || { msg_error "Only amd64 hosts are supported."; exit 1; }
     command -v whiptail >/dev/null || { msg_error "whiptail is missing: apt install whiptail"; exit 1; }
+    command -v smbclient >/dev/null || { msg_error "smbclient is missing: apt install smbclient"; exit 1; }
     curl -fsS --max-time 10 https://github.com >/dev/null || { msg_error "No internet access from the host (github.com unreachable)."; exit 1; }
 }
 
@@ -434,26 +441,30 @@ smb_login() {
     fi
 }
 
-# Prints "share<TAB>description" lines; returns 1 (with SMB_ERROR set) if the NAS says no
+# Sets SMB_LIST to "share<TAB>description" lines; returns 1 (with SMB_ERROR set) if the NAS says no.
+# Call it directly, not in $(…): what it sets would be lost there
 smb_shares() { # smb_shares host
-    local out
-    SMB_ERROR=""
-    if ! out="$(pvesh get "/nodes/$(hostname -s)/scan/cifs" --server "$1" --username "$SMB_USER" \
-        --password "$SMB_PASS" --output-format json 2>&1)"; then
+    local out rc=0 user="$SMB_USER"
+    SMB_ERROR="" SMB_LIST=""
+    # smbclient is what Proxmox's own share scan runs. The login goes in through a root-only file: pvesh only takes
+    # the password as an argument, which every user on the host could read in the process list
+    SECRET_FILE="$(mktemp)"
+    [[ $user != *\\* ]] || printf 'domain=%s\n' "${user%%\\*}" >"$SECRET_FILE"  # DOMAIN\name
+    printf 'username=%s\npassword=%s\n' "${user#*\\}" "$SMB_PASS" >>"$SECRET_FILE"
+    out="$(timeout 40 smbclient -A "$SECRET_FILE" -m SMB3 -d 0 -g -L "//$1" 2>&1)" || rc=$?
+    rm -f "$SECRET_FILE"
+    if ((rc)) && [[ $out != *Disk\|* ]]; then
         case $out in
             *LOGON_FAILURE* | *ACCESS_DENIED* | *WRONG_PASSWORD* | *ACCOUNT_*) SMB_ERROR=login ;;
-            *) SMB_ERROR="${out:0:300}" ;;
+            *) SMB_ERROR="${out:0:300}"; [[ -n $SMB_ERROR ]] || SMB_ERROR="no answer" ;;
         esac
         return 1
     fi
-    python3 -c 'import json,sys
-for s in json.load(sys.stdin):
-    if not s.get("share","").endswith("$"):
-        print(s["share"] + "\t" + (s.get("description") or ""))' <<<"$out"
+    SMB_LIST="$(awk -F'|' '$1 == "Disk" && $2 !~ /\$$/ {print $2 "\t" $3}' <<<"$out")"
 }
 
 smb_find() { # smb_find SRCVAR subfolder
-    local srcvar=$1 sub=$2 list
+    local srcvar=$1 sub=$2
     [[ -n $SMB_HOST ]] || SMB_HOST="${NAS_GUESS:-}"
     ask SMB_HOST "NAS address" "IP address (or name) of your NAS, e.g. 192.168.1.10:" || return 1
     SMB_HOST="${SMB_HOST#smb://}"
@@ -462,7 +473,7 @@ smb_find() { # smb_find SRCVAR subfolder
     [[ $SMB_HOST =~ ^[A-Za-z0-9.:_-]+$ ]] || { bad "Enter just the address, e.g. 192.168.1.10"; return 2; }
     smb_login || return
     msg_info "Looking for shares on $SMB_HOST"
-    if ! list="$(smb_shares "$SMB_HOST")"; then
+    if ! smb_shares "$SMB_HOST"; then
         stop_spinner; printf '\r\e[K'
         if [[ $SMB_ERROR == login ]]; then
             bad "$SMB_HOST refused the username or password for $SMB_USER."
@@ -476,7 +487,7 @@ smb_find() { # smb_find SRCVAR subfolder
     local items=() name desc
     while IFS=$'\t' read -r name desc; do
         [[ -n $name ]] && items+=("$name" "${desc:- }")
-    done <<<"$list"
+    done <<<"$SMB_LIST"
     if ((${#items[@]})); then
         SMB_SHARE="${SMB_SHARE:-${items[0]}}"
         choose SMB_SHARE "Pick a share" "Shares on $SMB_HOST. WireTrack makes its own folder inside the one you pick:" "${items[@]}" || return 1
@@ -492,19 +503,19 @@ smb_find() { # smb_find SRCVAR subfolder
 
 # For a share given in full (MEDIA_SRC/BACKUP_SRC preset): check it exists, fix its spelling
 smb_verify() { # smb_verify SRCVAR
-    local srcvar=$1 src host share list exact
+    local srcvar=$1 src host share exact
     src="${!srcvar//\\//}"
     src="${src#smb:}"
     src="${src#//}"
     host="${src%%/*}"
     share="${src#*/}"
     share="${share%%/*}"
-    list="$(smb_shares "$host")" || {
+    smb_shares "$host" || {
         [[ $SMB_ERROR == login ]] && { bad "$host refused the username or password for $SMB_USER."; exit 1; }
         return 0  # can't scan from here; the install checks it again
     }
-    exact="$(cut -f1 <<<"$list" | grep -Fxi -- "$share" | head -n1 || true)"
-    [[ -n $exact ]] || { bad "There's no share called \"$share\" on $host. Shares there: $(cut -f1 <<<"$list" | paste -sd, | sed 's/,/, /g')"; exit 1; }
+    exact="$(cut -f1 <<<"$SMB_LIST" | grep -Fxi -- "$share" | head -n1 || true)"
+    [[ -n $exact ]] || { bad "There's no share called \"$share\" on $host. Shares there: $(cut -f1 <<<"$SMB_LIST" | paste -sd, | sed 's/,/, /g')"; exit 1; }
     SMB_HOST="$host" SMB_SHARE="$exact"
     local rest="${src#"$host/$share"}"
     SMB_FOLDER="${rest#/}"
@@ -601,7 +612,7 @@ pick_template() {
     TEMPLATE="$(pveam available --section system | awk '{print $2}' | grep -E "^debian-${want}(\.[0-9]+)*-standard_.*_amd64\.tar\.(zst|gz|xz)$" | sort -V | tail -n1 || true)"
     [[ -n $TEMPLATE ]] || { msg_error "No Debian $OS_VERSION template found in pveam."; exit 1; }
     msg_ok "Template ${BL}$TEMPLATE${GN}"
-    if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$TEMPLATE"; then
+    if ! grep -q "$TEMPLATE" <<<"$(pveam list "$TEMPLATE_STORAGE")"; then
         msg_info "Downloading $TEMPLATE"
         run pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
         msg_ok "Downloaded the template"
@@ -629,7 +640,6 @@ create_container() {
     )
     # Only pass tags when there are any (an empty TAGS means no tags at all)
     [[ -n $TAGS ]] && args+=(--tags "$TAGS")
-    [[ -n $PW ]] && args+=(--password "$PW")
     [[ -n $DNS ]] && args+=(--nameserver "$DNS")
     [[ -n $SD ]] && args+=(--searchdomain "$SD")
     [[ -n $SSH_KEY ]] && args+=(--ssh-public-keys "$SSH_KEY")
@@ -766,7 +776,10 @@ check_dns() {
 configure_access() {
     STEP="setting up console and SSH access"
     msg_info "Setting up access"
-    if [[ -z $PW ]]; then
+    if [[ -n $PW ]]; then
+        # Through stdin: "pct create --password" would show it in the host's process list
+        printf 'root:%s\n' "$PW" | pct exec "$CTID" -- /usr/sbin/chpasswd >>"$LOG" 2>&1
+    else
         # No password: log in automatically on the Proxmox console
         pct exec "$CTID" -- bash -c 'mkdir -p /etc/systemd/system/container-getty@1.service.d && cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<EOF
 [Service]
@@ -792,8 +805,8 @@ install_app() {
     local verbose=0
     [[ $VERBOSE == yes ]] && verbose=1
     local envfile
-    envfile="$(mktemp)"
-    chmod 0600 "$envfile"
+    envfile="$(mktemp)"  # root-only
+    SECRET_FILE="$envfile"
     setup_env >"$envfile"
     pct push "$CTID" "$envfile" /root/wt-setup.env --perms 0600
     rm -f "$envfile"
@@ -847,7 +860,11 @@ create_vm() {
     STEP="downloading the Debian $ver cloud image"
     msg_info "Downloading the Debian $ver cloud image"
     local img="/var/tmp/wiretrack-debian-$ver-genericcloud-amd64.qcow2"
-    run curl -fsSL -o "$img.part" "https://cloud.debian.org/images/cloud/$codename/latest/debian-$ver-genericcloud-amd64.qcow2"
+    local images="https://cloud.debian.org/images/cloud/$codename/latest" name="debian-$ver-genericcloud-amd64.qcow2" sum
+    run curl -fsSL -o "$img.part" "$images/$name"
+    sum="$(curl -fsSL "$images/SHA512SUMS" | awk -v name="$name" '$2 == name {print $1}')"
+    [[ -n $sum && $(sha512sum "$img.part" | cut -d' ' -f1) == "$sum" ]] ||
+        { rm -f "$img.part"; msg_error "The Debian image doesn't match Debian's own checksum, so it wasn't used. Try again."; exit 1; }
     mv "$img.part" "$img"
     msg_ok "Downloaded the cloud image"
 
@@ -874,13 +891,15 @@ create_vm() {
         *) ip+=",ip6=$IPV6"; [[ -n $GATE6 ]] && ip+=",gw6=$GATE6" ;;
     esac
     run qm set "$CTID" --ciuser root --ipconfig0 "$ip"
-    [[ -n $PW ]] && run qm set "$CTID" --cipassword "$PW"
+    # Only its hash (which is what Proxmox keeps anyway): arguments show in the host's process list
+    [[ -n $PW ]] && run qm set "$CTID" --cipassword "$(openssl passwd -6 -stdin <<<"$PW")"
     [[ -n $SSH_KEY ]] && run qm set "$CTID" --sshkeys "$SSH_KEY"
     [[ -n $DNS ]] && run qm set "$CTID" --nameserver "$DNS"
     [[ -n $SD ]] && run qm set "$CTID" --searchdomain "$SD"
     rm -f "$img"
 
-    # First boot: guest agent, then the unattended install (settings in a root-only file)
+    # First boot: guest agent, then the unattended install. The settings (admin and NAS passwords) aren't in here:
+    # cloud-init keeps a copy of all this, and it's on the VM's cloud-init disk. They follow through the guest agent.
     local store dir
     store="$(snippet_storage)"
     dir="$(pvesm path "$store:snippets/x" | sed 's#/x$##')"
@@ -888,19 +907,22 @@ create_vm() {
     SNIPPET="$dir/wiretrack-$CTID.yaml"
     local verbose=0
     [[ $VERBOSE == yes ]] && verbose=1
+    local ssh_setup="systemctl disable --now ssh.service ssh.socket"
+    if [[ $SSH == yes ]]; then
+        local permit=prohibit-password pwauth=no
+        [[ -n $PW ]] && permit=yes pwauth=yes
+        ssh_setup="printf 'PermitRootLogin $permit\\nPasswordAuthentication $pwauth\\n' >/etc/ssh/sshd_config.d/00-wiretrack.conf; systemctl restart ssh"
+    fi
     (
         umask 077
         cat <<EOF
 #cloud-config
 package_update: true
 packages: [qemu-guest-agent, curl, ca-certificates]
-write_files:
-  - path: /root/wt-setup.env
-    permissions: '0600'
-    content: |
-$(setup_env | sed 's/^/      /')
 runcmd:
+  - $ssh_setup
   - systemctl enable --now qemu-guest-agent
+  - for i in \$(seq 1 300); do [ -f /root/wt-setup.env ] && break; sleep 2; done
   - curl -fsSL $RAW/install/install.sh -o /root/wt-install.sh
   - env WIRETRACK_PORT=$PORT WIRETRACK_REPO=$REPO TZ=$TZ WIRETRACK_VERBOSE=$verbose WT_SETUP=auto WT_ENV_FILE=/root/wt-setup.env bash /root/wt-install.sh >/var/log/wiretrack-firstboot.log 2>&1; echo \$? >/root/wt-install.status
 EOF
@@ -918,6 +940,12 @@ EOF
     done
     qm guest cmd "$CTID" ping &>/dev/null || { msg_error "The VM didn't come up (no guest agent after 5 minutes). Check its console: qm terminal $CTID"; false; }
     msg_ok "VM is up"
+
+    STEP="handing the settings to the VM"
+    # Moved into place at the end, so the install never starts with half of them
+    setup_env | qm guest exec "$CTID" --pass-stdin 1 -- sh -c \
+        'umask 077; cat >/root/.wt-setup.part && mv /root/.wt-setup.part /root/wt-setup.env' 2>>"$LOG" |
+        python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("exitcode", 1))'
 
     STEP="installing WireTrack inside the VM"
     msg_info "Installing WireTrack (a few minutes)"

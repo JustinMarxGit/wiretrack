@@ -50,7 +50,7 @@ PAGE = """<!doctype html>
     <div><dt>Version</dt><dd>{version}</dd></div>
   </dl>
   <p>{next}</p>
-  <p><a href="/admin">Web admin</a> · <a href="/api/docs">API documentation</a> ·
+  <p><a href="/admin">Web admin</a> · {docs}
      <a href="https://github.com/{repo}">Source code</a></p>
 </main>
 </body>
@@ -67,6 +67,7 @@ def home(s: DB):
         version=escape(config.VERSION),
         next=("Use this address in the WireTrack app on your phone to sign in."
               if ready else "Run <code>wiretrack-setup</code> on the server to create the admin account."),
+        docs='<a href="/api/docs">API documentation</a> ·' if config.API_DOCS else "",
         repo=escape(config.REPO),
     )
     return HTMLResponse(html, headers={

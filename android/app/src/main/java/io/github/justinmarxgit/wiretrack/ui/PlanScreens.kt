@@ -154,7 +154,12 @@ private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit, showDone: Boolean, 
     }
     fun tick(t: Todo, done: Boolean) {
         todos = todos?.map { if (it.id == t.id) it.copy(done = done) else it }
-        scope.launch { try { app.api.tickTodo(t.id, done); app.planAlarms.refresh() } catch (e: Exception) { error = e.friendly() } }
+        scope.launch {
+            try { app.api.tickTodo(t.id, done); app.planAlarms.refresh() } catch (e: Exception) {
+                todos = todos?.map { if (it.id == t.id) it.copy(done = !done) else it }
+                error = e.friendly()
+            }
+        }
     }
     fun move(group: List<Todo>, i: Int, by: Int) {
         val m = group.toMutableList(); m.add(i + by, m.removeAt(i))
@@ -164,7 +169,7 @@ private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit, showDone: Boolean, 
     }
 
     Scaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add to-do") })
+        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, "Add to-do") }, text = { Text("Add to-do") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -221,10 +226,11 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
     if (adding || editing != null) TodoDialog(app, editing, null, presetDay = picked, onDismiss = { adding = false; editing = null }) {
         adding = false; editing = null; reload++
     }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Previous month") }
-            Text(month.month.getDisplayName(TextStyle.FULL, Locale.getDefault()) + " " + month.year,
+            Text(month.month.getDisplayName(TextStyle.FULL, locale) + " " + month.year,
                 style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
             IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Next month") }
         }
@@ -232,7 +238,7 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
         val d = data
         Row {
             DayOfWeek.entries.forEach { w ->
-                Text(w.getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.weight(1f), textAlign = TextAlign.Center,
+                Text(w.getDisplayName(TextStyle.SHORT, locale), Modifier.weight(1f), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -284,7 +290,13 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { editing = t }) {
                 Checkbox(t.done, { done ->
                     data = d.copy(todos = d.todos.map { if (it.id == t.id) it.copy(done = done) else it })
-                    scope.launch { runCatching { app.api.tickTodo(t.id, done) }; app.planAlarms.refresh() }
+                    scope.launch {
+                        try { app.api.tickTodo(t.id, done); app.planAlarms.refresh() } catch (e: Exception) {
+                            // It wasn't saved, so it doesn't look saved
+                            data = data?.let { x -> x.copy(todos = x.todos.map { if (it.id == t.id) it.copy(done = !done) else it }) }
+                            error = e.friendly()
+                        }
+                    }
                 })
                 Column {
                     Text(t.title, textDecoration = if (t.done) TextDecoration.LineThrough else null)
@@ -349,9 +361,9 @@ fun TodoDialog(app: WireTrackApp, todo: Todo?, presetTicket: Ticket?, presetDay:
                     Text("Done", Modifier.weight(1f)); Switch(done, { done = it })
                 }
                 ErrorBox(error)
-                if (todo != null) TextButton(onClick = {
+                if (todo != null) DeleteButton("Delete") {
                     scope.launch { try { app.api.deleteTodo(todo.id); onDone() } catch (e: Exception) { error = e.friendly() } }
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
             }
         },
         confirmButton = {

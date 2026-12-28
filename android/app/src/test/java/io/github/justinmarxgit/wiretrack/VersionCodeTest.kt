@@ -1,6 +1,7 @@
 package io.github.justinmarxgit.wiretrack
 
 import io.github.justinmarxgit.wiretrack.data.AppUpdates
+import io.github.justinmarxgit.wiretrack.ui.isPrivate
 import io.github.justinmarxgit.wiretrack.ui.normaliseServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,5 +23,13 @@ class VersionCodeTest {
         assertEquals("https://ticket.example.com", normaliseServer(" https://ticket.example.com/api/docs "))
         assertEquals("http://10.0.0.5:8000", normaliseServer("http://10.0.0.5:8000/"))
         assertEquals(null, normaliseServer(""))
+    }
+
+    @Test
+    fun onlyLocalAddressesMayGoWithoutHttps() {
+        for (local in listOf("10.0.0.5:8000", "192.168.1.9", "172.16.0.2", "localhost", "nas.local"))
+            assertTrue(local, isPrivate("http://$local"))
+        for (public in listOf("10.example.com", "192.168.example.com", "172.16.evil.net", "172.32.0.1", "8.8.8.8"))
+            assertTrue(public, !isPrivate("http://$public"))
     }
 }

@@ -262,10 +262,7 @@ fun PdfScreen(app: WireTrackApp, docId: String, title: String, onBack: () -> Uni
                 // Named after the title (the job report: "Job 20261130-1 - DB board tripping"), so sharing keeps the name
                 val safe = title.filter { it.isLetterOrDigit() || it in " -_.,()" }.trim().ifBlank { "document" }
                 val out = File(File(context.cacheDir, "media/$docId").apply { mkdirs() }, "$safe.pdf")
-                app.api.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    if (!r.isSuccessful) throw IllegalStateException("The PDF couldn't be made (${r.code}).")
-                    out.outputStream().use { r.body.byteStream().copyTo(it) }
-                }
+                fetchTo(app, url, out)
                 out
             } else download(context, app, ItemDocument(docId, title, contentType = "application/pdf", size = -1))
         } catch (e: Exception) { error = "This PDF can't be shown: ${e.friendly()}" }

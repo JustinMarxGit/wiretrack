@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +82,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     val tags = remember { mutableStateListOf<String>() }
     var newTag by remember { mutableStateOf("") }
     val values = remember { mutableStateMapOf<String, String>() }
+    var stockWas by remember { mutableStateOf<Double?>(null) }
     var addingCategory by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<InvCategory?>(null) }
     var addingPlace by remember { mutableStateOf(false) }
@@ -88,7 +90,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val photos = remember { mutableStateListOf<android.net.Uri>() }
-    var cameraFile by remember { mutableStateOf<android.net.Uri?>(null) }
+    var cameraFile by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok -> if (ok) cameraFile?.let { photos.add(it) } }
@@ -107,6 +109,7 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
                 lowStock = i.lowStock?.toString()?.removeSuffix(".0") ?: ""; notes = i.notes
                 tags.clear(); tags.addAll(i.tags)
                 i.fields.forEach { (k, v) -> v.jsonPrimitive.contentOrNull?.let { values[k] = it } }
+                stockWas = i.quantity
                 loaded = true
             } else {
                 placeId = meta?.stockPlaces?.firstOrNull()?.id
@@ -128,7 +131,10 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
     }
     if (pickingSite) SitePicker(app, onPick = { site = it; pickingSite = false }, onDismiss = { pickingSite = false })
 
-    Page(if (id == null) "Add item" else "Edit item", onBack = onBack) {
+    // A new item's text is kept as a draft; changes to an existing one aren't
+    val leave = guardedBack(ready = id != null && loaded && m != null, now = listOf(name, categoryId, manufacturer, model, partNumber,
+        hasSerial, serial, quantity, unit, status, placeId, site?.id, spot, lowStock, notes, newTag, tags.toList(), values.toMap()), onBack = onBack)
+    Page(if (id == null) "Add item" else "Edit item", onBack = leave) {
         DraftHint(restored) {
             name = ""; manufacturer = ""; model = ""; partNumber = ""; serial = ""; spot = ""; notes = ""
             Drafts.clear(*ITEM_DRAFTS.map { "item:new:$it" }.toTypedArray())
@@ -180,15 +186,15 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
         if (hasSerial) Field(serial, { serial = it.trim() }, "Serial number")
         else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(quantity, { quantity = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Quantity") },
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                OutlinedTextField(quantity, { quantity = numberText(it) }, label = { Text("Quantity") },
+                    singleLine = true, isError = !hasSerial && quantity.toDoubleOrNull() == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 OutlinedTextField(unit, { unit = it.trim().take(20) }, label = { Text("Unit") }, singleLine = true,
                     modifier = Modifier.weight(1f))
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 m.units.take(10).forEach { u -> FilterChip(unit == u, { unit = u }, { Text(u) }) }
             }
-            OutlinedTextField(lowStock, { lowStock = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            OutlinedTextField(lowStock, { lowStock = numberText(it) },
                 label = { Text("Warn when stock is at or below (optional)") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
         }
@@ -235,6 +241,8 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
                         put("manufacturer", manufacturer.trim()); put("model", model.trim()); put("part_number", partNumber.trim())
                         if (hasSerial && serial.isNotBlank()) put("serial", serial.trim())
                         put("quantity", if (hasSerial) 1.0 else quantity.toDoubleOrNull() ?: 1.0)
+                        // The server says so when someone took stock meanwhile, instead of putting the old amount back
+                        stockWas?.let { put("quantity_was", it) }
                         put("unit", if (hasSerial) "pcs" else unit.ifBlank { "pcs" })
                         put("status", status)
                         if (status == "in_stock") placeId?.let { put("stock_place_id", it) }
@@ -256,7 +264,8 @@ fun ItemEditScreen(app: WireTrackApp, id: String?, onSaved: (String) -> Unit, on
                     onSaved(saved.id)
                 } catch (e: Exception) { error = e.friendly() } finally { busy = false }
             }
-        }, busy = busy, enabled = name.isNotBlank() && (!hasSerial || serial.isNotBlank()))
+        }, busy = busy, enabled = name.isNotBlank() &&
+            (if (hasSerial) serial.isNotBlank() else quantity.toDoubleOrNull() != null && (lowStock.isBlank() || lowStock.toDoubleOrNull() != null)))
     }
 }
 
@@ -275,7 +284,7 @@ private fun FieldInput(f: FieldDef, value: String, onChange: (String) -> Unit) {
             Text(label, Modifier.weight(1f))
             Switch(checked = value == "true", onCheckedChange = { onChange(if (it) "true" else "false") })
         }
-        "number" -> OutlinedTextField(value, { onChange(it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }) },
+        "number" -> OutlinedTextField(value, { onChange(numberText(it, minus = true)) },
             label = { Text(label) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth())
         "date" -> Field(value, onChange, label, supporting = "YYYY-MM-DD")

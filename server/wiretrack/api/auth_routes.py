@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from .. import audit, config, oidc, security, settings
-from ..auth import AnyCaller, client_ip, now, revoke_device, sign_in
+from ..auth import AnyCaller, client_ip, now, restrictions_for, revoke_device, sign_in
 from ..auth import refresh as do_refresh
 from ..db import DB
 from ..errors import ApiError
@@ -17,6 +17,8 @@ from ..models import LoginChallenge, OidcProvider, User
 router = APIRouter(prefix="/api")
 
 login_limiter = security.RateLimiter(limit=20, window=300)
+# Every start keeps a record for 10 minutes; without this, anyone could fill the database with them
+sso_limiter = security.RateLimiter(limit=60, window=300)
 CHALLENGE_TTL = timedelta(minutes=5)
 BAD_LOGIN = "Wrong username or password."
 
@@ -55,15 +57,11 @@ class Login(BaseModel):
     platform: str = Field(default="", max_length=20)
 
 
-def _restrictions(s, user: User) -> list[str]:
-    out = []
-    if user.must_change_password:
-        out.append("password_change")
-    rule = settings.get(s, "sign_in")
-    needs_2fa = user.role.require_2fa or (user.is_global_admin and rule["local_login"] == "admin_only")
-    if needs_2fa and not user.totp_enabled:
-        out.append("mfa_setup")
-    return out
+def _wrong(user: User) -> None:
+    """Counts a wrong password or code; after a few the account locks for a while."""
+    user.failed_logins += 1
+    wait = security.lock_seconds(user.failed_logins)
+    user.locked_until = now() + timedelta(seconds=wait) if wait else None
 
 
 @router.post("/auth/login")
@@ -80,9 +78,7 @@ def login(body: Login, request: Request, s: DB):
         raise ApiError(429, "locked", "Too many wrong passwords. This account is locked for a few minutes.")
     if user is None or not security.verify_password(body.password, user.password_hash):
         if user is not None:
-            user.failed_logins += 1
-            wait = security.lock_seconds(user.failed_logins)
-            user.locked_until = t + timedelta(seconds=wait) if wait else None
+            _wrong(user)
             audit.record(s, "login", actor=user, success=False, ip=ip, device=body.device_name,
                          reason="bad_password", failures=user.failed_logins)
             s.commit()
@@ -111,7 +107,7 @@ def login(body: Login, request: Request, s: DB):
                              platform=body.platform, expires_at=t + CHALLENGE_TTL))
         return {"mfa_required": True, "challenge": challenge}
     return sign_in(s, user, name=body.device_name, platform=body.platform, method="password", ip=ip,
-                   restrictions=_restrictions(s, user))
+                   restrictions=restrictions_for(s, user))
 
 
 class MfaLogin(BaseModel):
@@ -128,6 +124,8 @@ def login_mfa(body: MfaLogin, request: Request, s: DB):
     if ch is None or ch.expires_at <= now():
         raise ApiError(401, "challenge_expired", "That took too long. Sign in again.")
     user = s.get(User, ch.user_id, with_for_update=True)
+    if user.locked_until and user.locked_until > now():
+        raise ApiError(429, "locked", "Too many wrong codes. This account is locked for a few minutes.")
     ok = False
     if body.recovery_code:
         h = security.token_hash(security.normalise_recovery_code(body.recovery_code))
@@ -141,6 +139,7 @@ def login_mfa(body: MfaLogin, request: Request, s: DB):
             user.totp_last_step = step
             ok = True
     if not ok:
+        _wrong(user)  # or someone with the password could keep guessing codes, five per sign-in
         ch.attempts += 1
         if ch.attempts >= 5:
             s.delete(ch)
@@ -151,16 +150,18 @@ def login_mfa(body: MfaLogin, request: Request, s: DB):
     if user.disabled:
         raise ApiError(401, "bad_credentials", BAD_LOGIN)
     return sign_in(s, user, name=ch.device_name, platform=ch.platform, method="password", ip=ip,
-                   restrictions=_restrictions(s, user))
+                   restrictions=restrictions_for(s, user))
 
 
 class Refresh(BaseModel):
     refresh_token: str = Field(max_length=100)
+    # The app holds on to unsent work when it's told to set up two-step sign-in first (0.14 and newer)
+    keeps_unsent: bool = False
 
 
 @router.post("/auth/refresh")
 def refresh(body: Refresh, request: Request, s: DB):
-    return do_refresh(s, body.refresh_token, client_ip(request))
+    return do_refresh(s, body.refresh_token, client_ip(request), body.keeps_unsent)
 
 
 @router.post("/auth/logout")
@@ -173,10 +174,13 @@ def logout(c: AnyCaller, request: Request, s: DB):
 # Single sign-on --------------------------------------------------------------------------
 
 @router.get("/auth/oidc/{provider_id}/start")
-def oidc_start(provider_id: str, s: DB, redirect_uri: str = oidc.APP_REDIRECT, code_challenge: str = "",
-               code_challenge_method: str = "S256", state: str = "", device_name: str = "", platform: str = ""):
+def oidc_start(provider_id: str, request: Request, s: DB, redirect_uri: str = oidc.APP_REDIRECT,
+               code_challenge: str = "", code_challenge_method: str = "S256", state: str = "",
+               device_name: str = "", platform: str = ""):
     if code_challenge_method != "S256":
         raise ApiError(400, "invalid", "Only S256 PKCE is supported.")
+    if not sso_limiter.hit(client_ip(request)):
+        raise ApiError(429, "rate_limited", "Too many sign-in attempts. Wait a few minutes and try again.")
     try:
         provider = s.get(OidcProvider, provider_id)
     except ValueError:

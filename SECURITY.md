@@ -23,6 +23,9 @@ Please **don't open a public issue**. Use GitHub's private reporting instead:
 - 2FA seeds and SSO secrets are encrypted at rest with a key kept outside the database.
 - Permissions are enforced by the server on every request; the app is never trusted.
 - Every sign-in and every change to users, roles, providers and sign-in rules is in the audit log.
+- Passwords typed into the installer and `wiretrack-setup` are never put on a command line, in cloud-init or in a
+  log; they're handed over through files only root can read, which are deleted after use.
+- Server packages are pinned to exact versions and checksums (`server/requirements.txt`).
 - The service runs as an unprivileged user under systemd sandboxing, and the database is only
   reachable through a local socket.
 

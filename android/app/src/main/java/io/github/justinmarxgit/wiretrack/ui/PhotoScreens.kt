@@ -64,7 +64,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -222,7 +225,8 @@ private suspend fun fetch(app: WireTrackApp, dir: File, id: String, rev: Long, e
 
 private class Stroke(val color: Color, val width: Float, val points: List<Offset>)
 
-private val PENS = listOf(Color(0xFFE53935), Color(0xFFFFD600), Color(0xFF43A047), Color(0xFF1E88E5), Color.White, Color.Black)
+private val PENS = listOf("Red" to Color(0xFFE53935), "Yellow" to Color(0xFFFFD600), "Green" to Color(0xFF43A047),
+    "Blue" to Color(0xFF1E88E5), "White" to Color.White, "Black" to Color.Black)
 
 /**
  * Draw on a photo (circle the fault, an arrow to the breaker). Lines are kept in the photo's own pixels, so they
@@ -236,7 +240,7 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val strokes = remember { mutableStateListOf<Stroke>() }
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var color by remember { mutableStateOf(PENS[0]) }
+    var color by remember { mutableStateOf(PENS[0].second) }
     var thick by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
@@ -340,10 +344,10 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.55f))
             .navigationBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PENS.forEach { c ->
-                Box(Modifier.size(40.dp).background(c, CircleShape)
+            PENS.forEach { (name, c) ->
+                Box(Modifier.size(44.dp).semantics { contentDescription = "$name pen" }.background(c, CircleShape)
                     .border(if (c == color) 3.dp else 1.dp, if (c == color) Color(0xFFE8A10F) else Color.Gray, CircleShape)
-                    .clickable { color = c })
+                    .selectable(c == color, role = androidx.compose.ui.semantics.Role.RadioButton) { color = c })
             }
             Spacer(Modifier.width(4.dp))
             TextButton(onClick = { thick = !thick }) { Text(if (thick) "Thick" else "Thin", color = Ink) }

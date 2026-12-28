@@ -31,14 +31,16 @@ class SecureStore(context: Context) {
         return gen.generateKey()
     }
 
-    fun put(name: String, value: String?) {
-        if (value == null) {
-            prefs.edit().remove(name).apply()
-            return
-        }
+    /** All of them or none, and on disk when this returns. */
+    fun putAll(vararg values: Pair<String, String?>) {
+        val edit = prefs.edit()
+        values.forEach { (name, value) -> if (value == null) edit.remove(name) else edit.putString(name, seal(value)) }
+        edit.commit()
+    }
+
+    private fun seal(value: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val blob = cipher.iv + cipher.doFinal(value.toByteArray())
-        prefs.edit().putString(name, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
     }
 
     fun get(name: String): String? {

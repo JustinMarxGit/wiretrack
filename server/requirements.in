@@ -1,0 +1,20 @@
+# The packages WireTrack uses. requirements.txt is made from this file: every package at an exact version with its
+# checksum, so an update installs what was tested and refuses a package that was tampered with. To move to newer
+# versions (do this for security fixes), in server/:
+#
+#   uv pip compile requirements.in --universal --python-version 3.11 --generate-hashes --upgrade -o requirements.txt
+fastapi>=0.125,<1
+uvicorn[standard]>=0.30,<1
+SQLAlchemy>=2.0,<3
+alembic>=1.13,<2
+psycopg[binary]>=3.2,<4
+argon2-cffi>=23.1
+pyotp>=2.9
+PyJWT[crypto]>=2.9
+httpx>=0.27
+cryptography>=43
+python-multipart>=0.0.9
+Pillow>=11
+fpdf2>=2.8,<3
+pypdf>=7.2,<8
+pypdfium2>=4.30,<6

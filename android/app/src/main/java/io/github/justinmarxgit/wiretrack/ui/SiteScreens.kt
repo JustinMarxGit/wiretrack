@@ -94,7 +94,7 @@ fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
     Scaffold(floatingActionButton = {
         // On the map, a long-press adds a site where it's needed instead
         if (canEdit && !showMap) ExtendedFloatingActionButton(onClick = { open(Sub.Site(null)) },
-            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New site") })
+            icon = { Icon(Icons.Outlined.Add, "New site") }, text = { Text("New site") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -186,12 +186,18 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
     var editing by remember { mutableStateOf(id == null) }
     var menu by remember { mutableStateOf(false) }
 
+    var saved by remember { mutableStateOf(seen) }
+    fun fill(s: Site) {
+        name = s.name; address = s.address; customer = s.customerName; phone = s.customerPhone; notes = s.notes
+        lat = s.latitude; lng = s.longitude; radius = s.radiusM.toFloat()
+    }
+
     LaunchedEffect(id) {
         if (id == null) return@LaunchedEffect
         try {
             val s = app.api.sites().firstOrNull { it.id == id } ?: throw IllegalStateException("That site doesn't exist.")
-            name = s.name; address = s.address; customer = s.customerName; phone = s.customerPhone; notes = s.notes
-            lat = s.latitude; lng = s.longitude; radius = s.radiusM.toFloat()
+            saved = s
+            if (!editing || !loaded) fill(s)  // not over what's being typed
             tickets = app.api.tickets(open = null, siteId = id)
             ScreenCache.put("site:$id", s); ScreenCache.put("site-tickets:$id", tickets)
             loaded = true
@@ -212,14 +218,18 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
         if (granted.values.any { it }) locate() else error = "WireTrack needs location permission to save where the site is."
     }
 
-    androidx.activity.compose.BackHandler(enabled = editing && id != null) { editing = false }
+    // Leaving the form shows the site as it is again, not what was typed
+    val toReading = { saved?.let { fill(it) }; editing = false }
+    androidx.activity.compose.BackHandler(enabled = editing && id != null) { toReading() }
+    val leave = guardedBack(ready = editing && loaded, now = listOf(name, address, customer, phone, notes, lat, lng, radius),
+        onBack = if (id != null && editing) toReading else onBack)
     fun directions() {
         try { openInMaps(context, address.ifBlank { name }, lat, lng, "Directions with") }
         catch (e: Exception) { error = "No maps app is installed." }
     }
     fun call() = context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
 
-    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = if (editing && id != null) { { editing = false } } else onBack,
+    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = leave,
         actions = {
             if (id != null && !editing) {
                 if (canEdit) IconButton(onClick = { editing = true; savedNote = null }) { Icon(Icons.Outlined.Edit, "Edit") }
@@ -309,7 +319,7 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
                         lat?.let { put("latitude", it) }; lng?.let { put("longitude", it) }
                         if (id == null) put("id", UUID.randomUUID().toString())
                     }
-                    if (id == null) { app.api.createSite(body); onBack() } else { app.api.updateSite(id, body); editing = false }
+                    if (id == null) { app.api.createSite(body); onBack() } else { saved = app.api.updateSite(id, body); editing = false }
                 } catch (e: Exception) { error = e.friendly() } finally { busy = false }
             }
         }, busy = busy, enabled = name.isNotBlank())

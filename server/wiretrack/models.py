@@ -226,6 +226,7 @@ class AuditEntry(Base):
 #
 # Every row the phone keeps a copy of carries `rev`, a number from one shared sequence that a
 # trigger bumps on every insert and update. The app asks for "everything changed since rev N".
+# A new table with a rev needs that trigger in its migration (BEFORE INSERT OR UPDATE ... bump_rev(), as in 0011).
 
 SYNC_REV = Sequence("sync_rev", metadata=Base.metadata)
 
@@ -635,6 +636,8 @@ class RecurringTicket(Base):
     every: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     unit: Mapped[str] = mapped_column(String(10), default="month", nullable=False)  # day, week, month, year
     next_on: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    # The day of the month it's for; next_on can be an earlier one in a short month
+    anchor_day: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

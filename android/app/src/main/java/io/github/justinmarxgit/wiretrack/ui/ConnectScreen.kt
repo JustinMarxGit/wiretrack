@@ -34,10 +34,10 @@ fun normaliseServer(input: String): String? {
     }
 }
 
-private fun isPrivate(url: String): Boolean {
+/** On the local network. Whole addresses only: "10.example.com" is a name on the internet. */
+internal fun isPrivate(url: String): Boolean {
     val host = try { URI(url).host } catch (e: Exception) { return false } ?: return false
-    return host.startsWith("10.") || host.startsWith("192.168.") || host.matches(Regex("""172\.(1[6-9]|2\d|3[01])\..*""")) ||
-        host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")
+    return host.matches(Regex("""(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}""")) || host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")
 }
 
 @Composable

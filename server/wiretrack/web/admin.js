@@ -52,8 +52,16 @@
     $toast.textContent = message;
     $toast.className = error ? "toast error" : "toast";
     $toast.hidden = false;
+    // Open dialogs cover everything else on the page; shown again as a popover, the message goes on top of them
+    if ($toast.showPopover) {
+      if ($toast.matches(":popover-open")) $toast.hidePopover();
+      $toast.showPopover();
+    }
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { $toast.hidden = true; }, error ? 6000 : 3500);
+    toastTimer = setTimeout(() => {
+      if ($toast.hidePopover && $toast.matches(":popover-open")) $toast.hidePopover();
+      $toast.hidden = true;
+    }, error ? 6000 : 3500);
   }
 
   function fmtDate(value) {
@@ -213,7 +221,8 @@
   function onSubmit(form, errEl, action) {
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const buttons = form.querySelectorAll("button");
+      // Only the ones that were usable, so a button that was greyed out for a reason stays that way
+      const buttons = [...form.querySelectorAll("button")].filter((b) => !b.disabled);
       buttons.forEach((b) => { b.disabled = true; });
       errEl.hidden = true;
       try {
@@ -532,12 +541,17 @@
     const page = visible.find((p) => p.id === wanted) || visible[0];
     clear($nav, visible.map((p) => h("a", { href: `#${p.id}`, text: p.label,
       "aria-current": p === page ? "page" : null })));
+    const current = $nav.querySelector("[aria-current]");
+    $nav.scrollLeft = current.offsetLeft - ($nav.clientWidth - current.offsetWidth) / 2;
     stopPage();
     closeDialogs();
-    clear($main, h("p", { class: "loading", text: "Loading…" }));
+    // Each visit draws into its own box, so a slow page can't land on top of the one opened after it
+    const box = h("div", {}, h("p", { class: "loading", text: "Loading…" }));
+    clear($main, box);
     const gen = pageGen;
-    page.render($main).catch((e) => {
-      if (gen === pageGen) clear($main, h("div", { class: "notice error", text: e.message }));
+    page.render(box).catch((e) => {
+      if (gen !== pageGen) return;
+      clear(box, h("div", { class: "notice error", text: e.message }));
       showError(e, null);
     });
   }

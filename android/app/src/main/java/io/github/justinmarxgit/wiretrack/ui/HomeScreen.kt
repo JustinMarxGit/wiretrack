@@ -62,53 +62,62 @@ import io.github.justinmarxgit.wiretrack.BuildConfig
 import io.github.justinmarxgit.wiretrack.WireTrackApp
 import io.github.justinmarxgit.wiretrack.data.Me
 import io.github.justinmarxgit.wiretrack.data.friendly
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /** Screens opened on top of the tabs. */
+@Serializable
 sealed interface Sub {
-    data object Password : Sub
-    data object TwoFactor : Sub
-    data object Devices : Sub
-    data object Users : Sub
-    data object NewUser : Sub
-    data class User(val id: String) : Sub
-    data class Ticket(val id: String) : Sub
-    data class NewTicket(val site: io.github.justinmarxgit.wiretrack.data.Site?) : Sub
-    data class Site(val id: String?) : Sub
+    @Serializable data object Password : Sub
+    @Serializable data object TwoFactor : Sub
+    @Serializable data object Devices : Sub
+    @Serializable data object Users : Sub
+    @Serializable data object NewUser : Sub
+    @Serializable data class User(val id: String) : Sub
+    @Serializable data class Ticket(val id: String) : Sub
+    @Serializable data class NewTicket(val site: io.github.justinmarxgit.wiretrack.data.Site?) : Sub
+    @Serializable data class Site(val id: String?) : Sub
     /** A photo or video; ticketId/itemId: what it belongs to (drawing on it saves a new photo there) */
-    data class Media(val id: String, val kind: String, val number: String, val rev: Long = 0,
+    @Serializable data class Media(val id: String, val kind: String, val number: String, val rev: Long = 0,
                      val ticketId: String? = null, val itemId: String? = null,
                      /** Everything next to it, to swipe through */
                      val group: List<io.github.justinmarxgit.wiretrack.data.MediaItem> = emptyList()) : Sub
-    data class Draw(val mediaId: String, val rev: Long, val number: String, val ticketId: String?, val itemId: String?) : Sub
-    data object AppUpdate : Sub
-    data object Server : Sub
-    data class SharedPlace(val text: String) : Sub
-    data class Item(val id: String) : Sub
-    data class EditItem(val id: String?) : Sub
-    data class Config(val itemId: String, val name: String) : Sub
-    data object Templates : Sub
+    @Serializable data class Draw(val mediaId: String, val rev: Long, val number: String, val ticketId: String?, val itemId: String?) : Sub
+    @Serializable data object AppUpdate : Sub
+    @Serializable data object Server : Sub
+    @Serializable data class SharedPlace(val text: String) : Sub
+    @Serializable data class Item(val id: String) : Sub
+    @Serializable data class EditItem(val id: String?) : Sub
+    @Serializable data class Config(val itemId: String, val name: String) : Sub
+    @Serializable data object Templates : Sub
     /** attachTo: an item the new template is started on once saved */
-    data class Template(val id: String?, val attachTo: String?) : Sub
-    data class TryTemplate(val name: String, val blocks: String) : Sub
-    data class Run(val id: String) : Sub
+    @Serializable data class Template(val id: String?, val attachTo: String?) : Sub
+    @Serializable data class TryTemplate(val name: String, val blocks: String) : Sub
+    @Serializable data class Run(val id: String) : Sub
     /** url: a PDF the server makes on request (a job report) instead of a stored document */
-    data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
-    data object Inbox : Sub
-    data object Notifications : Sub
-    data object Queues : Sub
-    data object Workflow : Sub
-    data object PlanSettings : Sub
-    data class JobCard(val ticketId: String, val number: String) : Sub
-    data object Statuses : Sub
-    data object TicketTemplates : Sub
-    data object Recurring : Sub
-    data object ReportDetails : Sub
-    data object TimeOnSite : Sub
-    data object Reports : Sub
-    data object Look : Sub
-    data object Offline : Sub
+    @Serializable data class Pdf(val id: String, val title: String, val url: String? = null) : Sub
+    @Serializable data object Inbox : Sub
+    @Serializable data object Notifications : Sub
+    @Serializable data object Queues : Sub
+    @Serializable data object Workflow : Sub
+    @Serializable data object PlanSettings : Sub
+    @Serializable data class JobCard(val ticketId: String, val number: String) : Sub
+    @Serializable data object Statuses : Sub
+    @Serializable data object TicketTemplates : Sub
+    @Serializable data object Recurring : Sub
+    @Serializable data object ReportDetails : Sub
+    @Serializable data object TimeOnSite : Sub
+    @Serializable data object Reports : Sub
+    @Serializable data object Look : Sub
+    @Serializable data object Offline : Sub
 }
+
+/** The open screens as text, so they're back after Android closed the app in the background (the camera does that). */
+private val StackSaver = androidx.compose.runtime.saveable.Saver<androidx.compose.runtime.snapshots.SnapshotStateList<Sub>, String>(
+    save = { list -> runCatching { Json.encodeToString(list.toList()) }.getOrNull()?.takeIf { it.length < 100_000 } },
+    restore = { text -> mutableStateListOf<Sub>().apply { runCatching { addAll(Json.decodeFromString<List<Sub>>(text)) } } })
 
 private enum class Tab(val key: String, val label: String, val icon: ImageVector) {
     Tickets("tickets", "Tickets", Icons.Outlined.ConfirmationNumber),
@@ -126,7 +135,7 @@ fun HomeScreen(app: WireTrackApp) {
     val tabs = (look.tabs.mapNotNull { k -> Tab.entries.firstOrNull { it.key == k } } + Tab.More).distinct()
     var tab by rememberSaveable { mutableStateOf(tabs.first()) }
     if (tab !in tabs) tab = tabs.first()
-    val stack = remember { mutableStateListOf<Sub>() }
+    val stack = rememberSaveable(saver = StackSaver) { mutableStateListOf<Sub>() }
     var me by remember { mutableStateOf<Me?>(null) }
     var meError by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
@@ -140,7 +149,15 @@ fun HomeScreen(app: WireTrackApp) {
         app.looks.refresh()
         app.tracker.checkOnce()
         app.tracker.resume()
-        app.offline.keepFresh(app.api) { me?.let { it.can("inventory.view") to it.can("time.track") } }
+    }
+    // Only while the app is on screen, and one of each: started again on every sign-in, they'd pile up
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            val running = listOf(app.alerts.watch(),
+                app.offline.keepFresh(app.api) { me?.let { it.can("inventory.view") to it.can("time.track") } })
+            try { kotlinx.coroutines.awaitCancellation() } finally { running.forEach { it.cancel() } }
+        }
     }
     val sent by app.offline.sent.collectAsState()
     LaunchedEffect(sent) { if (sent > 0) refresh++ }
@@ -149,7 +166,6 @@ fun HomeScreen(app: WireTrackApp) {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
         MetaCache.refresh(app)
-        app.alerts.watch()
         app.alerts.schedule()
         if (android.os.Build.VERSION.SDK_INT >= 33) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -338,21 +354,23 @@ private fun MoreTab(app: WireTrackApp, me: Me?, error: String?, open: (Sub) -> U
                 ?: "WireTrack ${BuildConfig.VERSION_NAME}", Icons.Outlined.SystemUpdate) { open(Sub.AppUpdate) }
         }
         var confirmSignOut by remember { mutableStateOf(false) }
-        val waiting = app.offline.outbox.collectAsState().value.size
+        val changes = app.offline.outbox.collectAsState().value.size + app.offline.problems.collectAsState().value.size
+        val photos = app.uploads.items.collectAsState().value.size
+        val waiting = listOfNotNull(changes.takeIf { it > 0 }?.let { "$it change${if (it == 1) "" else "s"}" },
+            photos.takeIf { it > 0 }?.let { "$it photo${if (it == 1) "" else "s"} or video${if (it == 1) "" else "s"}" })
         fun signOut() = scope.launch {
             app.api.logout()
-            app.offline.wipe()
-            app.session.signOut()
+            app.session.signOut(how = io.github.justinmarxgit.wiretrack.data.SignedOut.LEFT)
         }
         if (confirmSignOut) androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out?") },
-            text = { Text("$waiting change${if (waiting == 1) " hasn't" else "s haven't"} been sent to the server yet. " +
-                "Signing out deletes ${if (waiting == 1) "it" else "them"} from this phone.") },
+            text = { Text("Not on the server yet: ${waiting.joinToString(" and ")}. Signing out deletes " +
+                "${if (changes + photos == 1) "it" else "them"} from this phone.") },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false; signOut() }) {
                 Text("Sign out anyway", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Stay signed in") } })
         MenuRow("Sign out", null, Icons.AutoMirrored.Outlined.Logout) {
-            if (waiting > 0) confirmSignOut = true else signOut()
+            if (waiting.isNotEmpty()) confirmSignOut = true else signOut()
         }
         Text("WireTrack ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))

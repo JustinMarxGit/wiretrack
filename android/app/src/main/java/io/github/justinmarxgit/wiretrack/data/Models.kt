@@ -27,6 +27,7 @@ data class LoginResult(
     @SerialName("access_token") val accessToken: String? = null,
     @SerialName("refresh_token") val refreshToken: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("user_id") val userId: String? = null,
     val restrictions: List<String> = emptyList(),
     @SerialName("mfa_required") val mfaRequired: Boolean = false,
     val challenge: String? = null,

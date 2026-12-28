@@ -105,6 +105,32 @@ def check(s: Session, c, t: Ticket, to: str, note: str | None = None) -> None:
         raise ApiError(409, "status_needs", f"Before {label}, the ticket needs {listed}.", needs=missing)
 
 
+def drop_statuses(s: Session, gone: set[str], instead: dict[str, str]) -> None:
+    """Takes removed statuses out of the workflow, or tickets could get stuck waiting to go to one that isn't there."""
+    wf = get(s)
+
+    def fit(keys) -> list[str]:
+        return list(dict.fromkeys(k for k in (instead.get(k) if k in gone else k for k in keys or []) if k))
+
+    wf["statuses"] = {k: {**v, "next": fit(v.get("next"))} for k, v in wf.get("statuses", {}).items() if k not in gone}
+    rules = []
+    for r in wf.get("rules", []):
+        r = dict(r)
+        if r.get("to") in gone:
+            r["to"] = instead.get(r["to"])
+            if not r["to"]:
+                continue  # nothing starts it any more
+        if r.get("from"):
+            r["from"] = fit(r["from"])
+            if not r["from"]:
+                continue  # an empty "from" would mean any status
+        if r.get("status") in gone:
+            r["status"] = instead.get(r["status"]) or ""
+        rules.append(r)
+    wf["rules"] = rules
+    settings.put(s, "workflow", wf)
+
+
 def matches(rule: dict, t: Ticket) -> bool:
     """The rule's conditions: words in the title, tags, priority, site (all optional; every one given must fit)."""
     words = [w.lower() for w in rule.get("title_words") or [] if w.strip()]

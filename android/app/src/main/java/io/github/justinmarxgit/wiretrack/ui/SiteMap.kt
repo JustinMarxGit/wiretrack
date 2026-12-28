@@ -282,11 +282,18 @@ fun SitesMap(app: WireTrackApp, sites: List<Site>, canEdit: Boolean, open: (Sub)
     }
 
     DisposableEffect(Unit) {
-        map.onResume()
         onDispose {
             myLocation.disableMyLocation()
-            map.onPause()
             map.onDetach()
+        }
+    }
+    // GPS and map downloads only while the map is on screen
+    androidx.lifecycle.compose.LifecycleStartEffect(map) {
+        map.onResume()
+        if (map.overlays.contains(myLocation)) myLocation.enableMyLocation()
+        onStopOrDispose {
+            myLocation.disableMyLocation()
+            map.onPause()
         }
     }
 

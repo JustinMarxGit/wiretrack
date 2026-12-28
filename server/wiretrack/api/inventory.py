@@ -35,7 +35,7 @@ from ..models import (
     Ticket,
     User,
 )
-from .media import _save, check_storage, remove_files, store
+from .media import _save, check_storage, content_disposition, remove_files, store
 from .work import can_see, media_json, tombstone
 
 router = APIRouter(prefix="/api")
@@ -57,6 +57,7 @@ Editor = requires("inventory.edit")
 
 
 def _event(s: Session, item: Item, c: Caller, action: str, **details) -> None:
+    item.updated_at = now()  # whatever was added or changed on it, phones fetch the item again
     s.add(ItemEvent(item_id=item.id, actor_id=c.user.id, actor_name=c.user.display_name or c.user.username,
                     action=action, details={k: v for k, v in details.items() if v not in (None, "")}))
 
@@ -301,7 +302,7 @@ def list_items(c: Viewer, s: DB, q: str = "", category_id: str = "", status: str
                tag: str = "", has_serial: bool | None = None, low: bool = False, manufacturer: str = "",
                installed_from: date | None = None, installed_to: date | None = None, sort: str = "updated",
                open_checklist: bool = False,
-               limit: int = Query(default=200, le=1000), offset: int = 0):
+               limit: int = Query(default=200, ge=1, le=1000), offset: int = Query(default=0, ge=0)):
     query = select(Item)
     if q.strip():
         like = f"%{q.strip()}%"
@@ -371,6 +372,8 @@ class ItemBody(BaseModel):
     notes: str = Field(default="", max_length=20000)
     fields: dict = {}
     tags: list[str] = []
+    # How many there were when the person opened the form, so saving it can't undo stock used in the meantime
+    quantity_was: float | None = None
 
 
 def _check_item(s: Session, body: ItemBody, item_id: uuid.UUID | None = None) -> str | None:
@@ -466,7 +469,12 @@ def get_item(item_id: uuid.UUID, c: Viewer, s: DB):
 
 @router.put("/items/{item_id}")
 def update_item(item_id: uuid.UUID, body: ItemBody, c: Editor, s: DB):
-    item = _item(s, item_id)
+    item = s.get(Item, item_id, with_for_update=True)
+    if item is None:
+        raise not_found("That item")
+    if body.quantity_was is not None and abs(item.quantity - body.quantity_was) > 1e-9:
+        raise conflict(f"Someone changed the stock while you were editing: there's {item.quantity:g} {item.unit} now. "
+                       "Open it again and make your change.", "stock_changed")
     serial = _check_item(s, body, item.id)
     before = {k: getattr(item, k) for k in ("name", "serial", "quantity", "status", "install_location")}
     was = item.status
@@ -488,6 +496,15 @@ def delete_item(item_id: uuid.UUID, c: requires("inventory.delete"), request: Re
     media = s.scalars(select(Media).where(Media.item_id == item.id)).all()
     configs = s.scalars(select(ItemConfig).where(ItemConfig.item_id == item.id)).all()
     docs = s.scalars(select(ItemDocument).where(ItemDocument.item_id == item.id)).all()
+    # A manual shared with the model moves to another item of that model instead of going with this one
+    others = _same_model(s, item)
+    if others:
+        for d in [d for d in docs if d.model_key and d.model_key == _model_key(item)]:
+            d.item_id = others[0].id
+            docs.remove(d)
+        for other in others:
+            other.updated_at = now()
+        s.flush()
     for m in media:
         tombstone(s, "media", m.id)
     tombstone(s, "items", item.id)
@@ -529,6 +546,7 @@ def _split(s: Session, item: Item, quantity: float, c: Caller) -> Item:
     part = Item(name=item.name, category_id=item.category_id, manufacturer=item.manufacturer, model=item.model,
                 part_number=item.part_number, quantity=quantity, unit=item.unit, status=item.status,
                 stock_place_id=item.stock_place_id, site_id=item.site_id, ticket_id=item.ticket_id,
+                install_location=item.install_location, installed_at=item.installed_at,
                 notes=item.notes, fields=dict(item.fields), tags=list(item.tags), parent_id=item.id,
                 created_by=c.user.id)
     item.quantity = round(item.quantity - quantity, 6)
@@ -682,8 +700,8 @@ def download_config(config_id: uuid.UUID, c: Configs, s: DB):
     cfg = s.get(ItemConfig, config_id)
     if cfg is None:
         raise not_found("That configuration")
-    safe = "".join(ch for ch in (cfg.filename or f"{cfg.name}-v{cfg.version}.txt") if ch.isalnum() or ch in "._- ")
-    disposition = {"Content-Disposition": f'attachment; filename="{safe or "config"}"'}
+    disposition = {"Content-Disposition": content_disposition("attachment",
+                                                              cfg.filename or f"{cfg.name}-v{cfg.version}.txt")}
     if cfg.kind == "text":
         return Response(cfg.body, media_type="text/plain; charset=utf-8", headers=disposition)
     path = config.MEDIA_DIR / cfg.path
@@ -700,6 +718,8 @@ def item_photo(item_id: uuid.UUID, c: Editor, s: DB, file: UploadFile = File(...
                caption: str = Form(default=""), duration_ms: int | None = Form(default=None)):
     item = _item(s, item_id)
     if id and (existing := s.get(Media, id)):
+        if existing.item_id != item.id:
+            raise conflict("That id is already used.", "id_taken")
         return media_json(existing)
     m = store(c, Path("inventory") / str(item.id), file, thumb, id or uuid.uuid4(), item_id=item.id)
     m.caption = caption[:2000]
@@ -784,7 +804,7 @@ def edit_login(login_id: uuid.UUID, body: LoginBody, c: Passwords, request: Requ
     cred.address, cred.note = body.address.strip(), body.note.strip()
     if body.secret is not None:
         cred.secret = vault.encrypt(body.secret)
-    cred.updated_at = now()
+    cred.updated_at = _item(s, cred.item_id).updated_at = now()
     audit.record(s, "device_login_changed", actor=c.user, ip=client_ip(request), target_type="item",
                  target_id=cred.item_id, label=cred.label, password_changed=body.secret is not None)
     s.flush()
@@ -806,6 +826,7 @@ def delete_login(login_id: uuid.UUID, c: Passwords, request: Request, s: DB):
     c.need("inventory.edit")
     cred = _login(s, login_id)
     tombstone(s, "item_credentials", cred.id)
+    _item(s, cred.item_id).updated_at = now()
     audit.record(s, "device_login_deleted", actor=c.user, ip=client_ip(request), target_type="item",
                  target_id=cred.item_id, label=cred.label)
     s.delete(cred)
@@ -821,6 +842,16 @@ def _model_key(item: Item) -> str:
     if not item.manufacturer.strip() or not item.model.strip():
         return ""
     return f"{item.manufacturer.strip().lower()}|{item.model.strip().lower()}"[:210]
+
+
+def _same_model(s: Session, item: Item) -> list[Item]:
+    """The other items that show documents shared with this one's model."""
+    key = _model_key(item)
+    if not key:
+        return []
+    return [i for i in s.scalars(select(Item).where(
+        Item.id != item.id, func.lower(func.trim(Item.manufacturer)) == item.manufacturer.strip().lower(),
+        func.lower(func.trim(Item.model)) == item.model.strip().lower()).order_by(Item.created_at))]
 
 
 def document_json(d: ItemDocument, item_id: uuid.UUID) -> dict:
@@ -859,6 +890,9 @@ def upload_document(item_id: uuid.UUID, c: Editor, request: Request, s: DB, file
     d.id = doc_id
     s.add(d)
     _event(s, item, c, "document_added", title=d.title)
+    if d.model_key:
+        for other in _same_model(s, item):
+            other.updated_at = now()
     audit.record(s, "document_added", actor=c.user, ip=client_ip(request), target_type="item", target_id=item.id,
                  title=d.title, size=size)
     s.flush()
@@ -913,11 +947,10 @@ def document_file(doc_id: uuid.UUID, c: Viewer, s: DB):
     path = config.MEDIA_DIR / d.path
     if not path.is_file():
         raise ApiError(503, "storage_unavailable", "The file isn't reachable (is the NAS connected?).")
-    safe = "".join(ch for ch in d.filename if ch.isalnum() or ch in "._- ") or "document"
     # PDFs and photos can be shown; anything else is only ever downloaded. Nothing runs in a page.
     inline = d.content_type == "application/pdf" or d.content_type.startswith("image/")
     return FileResponse(path, media_type=d.content_type, headers={
-        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe}"',
+        "Content-Disposition": content_disposition("inline" if inline else "attachment", d.filename),
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "Cache-Control": "private, max-age=86400",
     })
@@ -931,6 +964,9 @@ def delete_document(doc_id: uuid.UUID, c: Editor, request: Request, s: DB):
     if d.uploaded_by != c.user.id and not c.has("inventory.delete"):
         raise ApiError(403, "forbidden", "You can only remove documents you added.")
     tombstone(s, "item_documents", d.id)
+    item = _item(s, d.item_id)
+    for touched in [item, *(_same_model(s, item) if d.model_key else [])]:
+        touched.updated_at = now()
     audit.record(s, "document_deleted", actor=c.user, ip=client_ip(request), target_type="item", target_id=d.item_id,
                  title=d.title)
     s.delete(d)

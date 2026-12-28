@@ -71,9 +71,15 @@ ok "User and folders"
 
 info "Downloading WireTrack"
 if [[ -z $REF ]]; then
-    REF="$(curl -fsL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null |
-        python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)"
-    REF="${REF:-main}"  # no release published yet
+    # GitHub sends this page on to the newest release (/releases/tag/v1.2.3), or to /releases if there's none yet. Not
+    # through its API, which refuses after 60 questions an hour. Without an answer the install stops: it mustn't
+    # quietly put unreleased code into service.
+    newest="$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>>"$LOG")"
+    case $newest in
+        */releases/tag/*) REF="${newest##*/releases/tag/}" ;;
+        */releases) REF=main ;;
+        *) echo "Unexpected answer from GitHub: $newest" >>"$LOG"; false ;;
+    esac
 fi
 if [[ -d $APP/.git ]]; then
     quiet git -C "$APP" fetch --tags --force origin
@@ -92,6 +98,7 @@ quiet systemctl enable --now postgresql
 ok "PostgreSQL $(sudo -u postgres psql -tAc 'SHOW server_version' | cut -d' ' -f1)"
 
 if [[ ! -f /etc/wiretrack/wiretrack.env ]]; then
+    install -m 0640 -o root -g wiretrack /dev/null /etc/wiretrack/wiretrack.env
     cat >/etc/wiretrack/wiretrack.env <<EOF
 # WireTrack service settings. wiretrack-setup keeps these up to date; after editing by hand:
 #   systemctl restart wiretrack

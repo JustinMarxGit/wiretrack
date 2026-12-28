@@ -1,6 +1,7 @@
 package io.github.justinmarxgit.wiretrack.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -30,6 +31,9 @@ class OfflineException(cause: Throwable) : Exception("Can't reach the server. Ch
 
 class Api(private val session: Session, val offline: Offline? = null) {
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+    /** Who is signed in now, or null */
+    val account: String? get() = session.account.takeIf { session.state.value.signedIn }
     private val jsonType = "application/json".toMediaType()
     private val refreshLock = Any()
 
@@ -50,7 +54,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
         if (response.code != 401) return response
         val error = errorCode(response.peekBody(4096).string())
         if (error.first != "token_expired") {
-            if (error.first == "device_revoked") session.signOut(reasonFor(error.first), wipe = error.second)
+            if (error.first == "device_revoked") session.signOut(reasonFor(error.first), if (error.second) SignedOut.WIPED else SignedOut.ENDED)
             return response
         }
         val fresh = synchronized(refreshLock) {
@@ -63,14 +67,14 @@ class Api(private val session: Session, val offline: Offline? = null) {
 
     private fun refreshTokens(chain: Interceptor.Chain): String? {
         val refresh = session.refreshToken ?: return null
-        val body = buildJsonObject { put("refresh_token", refresh) }.toString().toRequestBody(jsonType)
+        val body = buildJsonObject { put("refresh_token", refresh); put("keeps_unsent", true) }.toString().toRequestBody(jsonType)
         val request = Request.Builder().url(url("/api/auth/refresh")).post(body).build()
         chain.proceed(request).use { r ->
             val text = r.body.string()
             if (!r.isSuccessful) {
                 if (r.code == 401) {
                     val error = errorCode(text)
-                    session.signOut(reasonFor(error.first), wipe = error.second)
+                    session.signOut(reasonFor(error.first), if (error.second) SignedOut.WIPED else SignedOut.ENDED)
                 }
                 return null
             }
@@ -118,7 +122,10 @@ class Api(private val session: Session, val offline: Offline? = null) {
                         o?.get("message")?.jsonPrimitive?.contentOrNull ?: "The server answered ${r.code}.",
                     )
                 }
-                if (keep) offline?.save(path, text)
+                if (keep) {
+                    offline?.save(path, text)
+                    offline?.answers?.keep(path, text)
+                }
                 text
             }
         } catch (e: IOException) {
@@ -136,6 +143,27 @@ class Api(private val session: Session, val offline: Offline? = null) {
         val o = offline ?: return false
         o.enqueue(Offline.Pending(id, method, path, body, label, kind, owner))
         return true
+    }
+
+    /**
+     * Sends a change, or puts it in the outbox when there's no signal. Also when earlier changes to the same ticket or
+     * checklist still wait there: going first, this one would be undone by them. It carries on when the screen is
+     * closed meanwhile, or a note would be gone because someone pressed back while it was looking for signal.
+     */
+    private suspend inline fun <reified T> sendOrQueue(method: String, path: String, body: JsonObject, label: String,
+                                                      kind: String, owner: String?,
+                                                      id: String = java.util.UUID.randomUUID().toString(),
+                                                      noinline local: suspend () -> T): T = withContext(NonCancellable) {
+        if (owner != null && offline?.pendingFor(owner)?.isNotEmpty() == true) {
+            queue(method, path, body, label, kind, owner, id)
+            offline.flush(this@Api)
+            local()
+        } else try {
+            send<T>(method, path, body)
+        } catch (e: OfflineException) {
+            if (!queue(method, path, body, label, kind, owner, id)) throw e
+            local()
+        }
     }
 
     private fun nowIso(): String = java.time.OffsetDateTime.now().toString()
@@ -168,7 +196,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
 
     suspend fun logout() = runCatching { call("POST", "/api/auth/logout") }
 
-    suspend fun me() = get<Me>("/api/me")
+    suspend fun me() = get<Me>("/api/me").also { session.setAccount(it.id) }
 
     suspend fun changePassword(current: String, new: String) = send<Restrictions>(
         "POST", "/api/me/password", buildJsonObject { put("current", current); put("new", new) })
@@ -274,29 +302,22 @@ class Api(private val session: Session, val offline: Offline? = null) {
         val id = body["id"]?.jsonPrimitive?.contentOrNull ?: java.util.UUID.randomUUID().toString()
         val full = JsonObject(body + mapOf("id" to kotlinx.serialization.json.JsonPrimitive(id),
             "created_on" to kotlinx.serialization.json.JsonPrimitive(java.time.LocalDate.now().toString())))
-        return try {
-            send("POST", "/api/tickets", full)
-        } catch (e: OfflineException) {
-            if (!queue("POST", "/api/tickets", full, "New ticket \"${body["title"]?.jsonPrimitive?.contentOrNull}\"", "ticket", id)) throw e
-            pendingTickets().first { it.id == id }
-        }
+        return sendOrQueue("POST", "/api/tickets", full, "New ticket \"${body["title"]?.jsonPrimitive?.contentOrNull}\"",
+            "ticket", id) { pendingTickets().firstOrNull { it.id == id } ?: ticket(id) }
     }
 
-    suspend fun updateTicket(id: String, body: JsonObject): Ticket = try {
-        send("PATCH", "/api/tickets/$id", body)
-    } catch (e: OfflineException) {
-        if (!queue("PATCH", "/api/tickets/$id", body, "Change to a ticket", "ticket_edit", id)) throw e
-        ticket(id)
+    suspend fun updateTicket(id: String, body: JsonObject): Ticket {
+        // A note written with the change gets its own id, so sending it again doesn't add it twice
+        val full = if ("note" in body) JsonObject(body + ("note_id" to kotlinx.serialization.json.JsonPrimitive(
+            java.util.UUID.randomUUID().toString()))) else body
+        return sendOrQueue("PATCH", "/api/tickets/$id", full, "Change to a ticket", "ticket_edit", id) { ticket(id) }
     }
     suspend fun deleteTicket(id: String, number: String) =
         call("DELETE", "/api/tickets/$id?confirm=" + java.net.URLEncoder.encode(number, "UTF-8"))
     suspend fun addNote(ticketId: String, body: String): Note {
         val id = java.util.UUID.randomUUID().toString()
         val payload = buildJsonObject { put("id", id); put("body", body) }
-        return try {
-            send("POST", "/api/tickets/$ticketId/notes", payload)
-        } catch (e: OfflineException) {
-            if (!queue("POST", "/api/tickets/$ticketId/notes", payload, "Note: ${body.take(40)}", "note", ticketId, id)) throw e
+        return sendOrQueue("POST", "/api/tickets/$ticketId/notes", payload, "Note: ${body.take(40)}", "note", ticketId, id) {
             Note(id = id, author = "You (waiting to send)", body = body, createdAt = nowIso())
         }
     }
@@ -459,12 +480,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
 
     suspend fun answer(id: String, key: String, value: kotlinx.serialization.json.JsonElement): ChecklistRun {
         val payload = buildJsonObject { put("key", key); put("value", value) }
-        return try {
-            send("POST", "/api/checklists/$id/answer", payload)
-        } catch (e: OfflineException) {
-            if (!queue("POST", "/api/checklists/$id/answer", payload, "Checklist answer", "answer", id)) throw e
-            withAnswer(get("/api/checklists/$id"), payload)
-        }
+        return sendOrQueue("POST", "/api/checklists/$id/answer", payload, "Checklist answer", "answer", id) { checklist(id) }
     }
     suspend fun deleteChecklist(id: String) = call("DELETE", "/api/checklists/$id")
 
@@ -521,11 +537,7 @@ class Api(private val session: Session, val offline: Offline? = null) {
         if (id != null) return send("PUT", "/api/time/$id", body)
         val newId = java.util.UUID.randomUUID().toString()
         val full = JsonObject(body + ("id" to kotlinx.serialization.json.JsonPrimitive(newId)))
-        return try {
-            send("POST", "/api/time", full)
-        } catch (e: OfflineException) {
-            val owner = body["ticket_id"]?.jsonPrimitive?.contentOrNull
-            if (!queue("POST", "/api/time", full, label, "time", owner, newId)) throw e
+        return sendOrQueue("POST", "/api/time", full, label, "time", body["ticket_id"]?.jsonPrimitive?.contentOrNull, newId) {
             json.decodeFromJsonElement<TimeEntry>(JsonObject(full + mapOf(
                 "user_id" to kotlinx.serialization.json.JsonPrimitive(""),
                 "minutes" to kotlinx.serialization.json.JsonPrimitive(0))))
@@ -570,22 +582,15 @@ class Api(private val session: Session, val offline: Offline? = null) {
         if (id != null) return send("PUT", "/api/todos/$id", body)
         val newId = java.util.UUID.randomUUID().toString()
         val full = JsonObject(body + ("id" to kotlinx.serialization.json.JsonPrimitive(newId)))
-        return try {
-            send("POST", "/api/todos", full)
-        } catch (e: OfflineException) {
-            if (!queue("POST", "/api/todos", full, "To-do: ${body["title"]?.jsonPrimitive?.contentOrNull}", "todo", newId, newId)) throw e
+        return sendOrQueue("POST", "/api/todos", full, "To-do: ${body["title"]?.jsonPrimitive?.contentOrNull}", "todo", newId, newId) {
             json.decodeFromJsonElement<Todo>(full)
         }
     }
 
     suspend fun tickTodo(id: String, done: Boolean): Todo? {
         val body = buildJsonObject { put("done", done) }
-        return try {
-            send("POST", "/api/todos/$id/done", body)
-        } catch (e: OfflineException) {
-            if (!queue("POST", "/api/todos/$id/done", body, if (done) "Ticked off a to-do" else "Unticked a to-do", "todo_done", id)) throw e
-            null
-        }
+        return sendOrQueue<Todo?>("POST", "/api/todos/$id/done", body, if (done) "Ticked off a to-do" else "Unticked a to-do",
+            "todo_done", id) { null }
     }
 
     suspend fun deleteTodo(id: String) = call("DELETE", "/api/todos/$id")
@@ -653,6 +658,12 @@ private class ProgressBody(private val file: java.io.File, private val type: okh
     }
 }
 
-/** A plain-language line for any error. */
-fun Throwable.friendly(): String = message ?: "Something went wrong."
+/**
+ * A plain-language line for any error. A coroutine that was stopped (the screen closed, a newer search started) isn't
+ * one: that goes on up, as coroutines expect, instead of showing "The coroutine was canceled…" on the next screen.
+ */
+fun Throwable.friendly(): String {
+    if (this is kotlin.coroutines.cancellation.CancellationException) throw this
+    return message ?: "Something went wrong."
+}
 

@@ -36,6 +36,8 @@ fun VideoPlayer(app: WireTrackApp, mediaId: String, modifier: Modifier = Modifie
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    // Another app or the lock screen in front: it stops, and waits there
+    androidx.lifecycle.compose.LifecycleStartEffect(player) { onStopOrDispose { player.pause() } }
     // Swiped away to another photo or video: it stops
     LaunchedEffect(player, playing) { if (playing) player.playWhenReady = true else player.pause() }
     AndroidView(

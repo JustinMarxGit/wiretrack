@@ -12,10 +12,10 @@ from datetime import datetime
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from .. import audit, oidc, permissions, security, settings, vault
-from ..auth import Caller, client_ip, now, requires, revoke_all, revoke_device, user_permissions
+from ..auth import Caller, client_ip, now, requires, revoke_all, revoke_device
 from ..db import DB
 from ..errors import bad_request, conflict, forbidden, not_found
 from ..models import AccessRequest, AuditEntry, Device, IdentityLink, OidcProvider, Role, User
@@ -37,7 +37,9 @@ def _covers(c: Caller, perms) -> bool:
 def _may_manage(c: Caller, target: User) -> None:
     if target.is_global_admin and not c.user.is_global_admin:
         raise forbidden("Only the global admin can change the global admin account.")
-    if not _covers(c, user_permissions(target)):
+    # What their role gives, not what they can do now: a disabled Admin has no permissions, but switching the account
+    # back on would hand all of them to whoever reset its password
+    if not _covers(c, target.role.permissions):
         raise forbidden("That person can do things you can't, so you can't change their account.")
 
 
@@ -430,6 +432,20 @@ class ProviderBody(BaseModel):
     enabled: bool = True
 
 
+def _guard_provider(c: Caller, p: OidcProvider, body: ProviderBody) -> None:
+    """Whoever decides which identity provider is believed can sign in as anyone, so that takes every permission."""
+    issuer, client_id = oidc.normalise_issuer(body.issuer), body.client_id.strip()
+    moved = p.issuer is not None and p.issuer != issuer
+    trusts_more = (p.issuer is None or moved or p.client_id != client_id
+                   or (body.link_by_email and not p.link_by_email) or (body.trust_email and not p.trust_email))
+    if trusts_more and not _covers(c, permissions.ALL):
+        raise forbidden("A sign-in provider can vouch for anyone, admins too. Only someone with every permission can "
+                        "add one, point it somewhere else, or let it match people by email.")
+    if moved and p.client_secret and body.client_secret is None:
+        raise bad_request("The issuer changed, so enter the client secret again. The saved one belongs to the old "
+                          "provider.", "secret_needed")
+
+
 def _apply_provider(s, c: Caller, p: OidcProvider, body: ProviderBody) -> None:
     if body.preset not in oidc.PRESETS:
         raise bad_request("Unknown preset.")
@@ -467,6 +483,7 @@ def create_provider(body: ProviderBody, c: SsoAdmin, request: Request, s: DB):
     if s.scalar(select(OidcProvider.id).where(func.lower(OidcProvider.name) == body.name.strip().lower())):
         raise conflict("A sign-in provider with that name already exists.")
     p = OidcProvider()
+    _guard_provider(c, p, body)
     _apply_provider(s, c, p, body)
     s.add(p)
     s.flush()
@@ -486,8 +503,13 @@ def _provider(s, provider_id) -> OidcProvider:
 def update_provider(provider_id: uuid.UUID, body: ProviderBody, c: SsoAdmin, request: Request, s: DB):
     p = _provider(s, provider_id)
     before = (p.issuer, p.client_id, p.enabled)
+    _guard_provider(c, p, body)
     _apply_provider(s, c, p, body)
     ended = 0
+    if p.issuer != before[0]:
+        # The links and requests name people at the old provider; the new one could use the same ids for others
+        s.execute(delete(IdentityLink).where(IdentityLink.provider_id == p.id))
+        s.execute(delete(AccessRequest).where(AccessRequest.provider_id == p.id, AccessRequest.status == "pending"))
     # A different identity provider or a switched-off one: nobody stays signed in through the old one
     if (p.issuer, p.client_id) != before[:2] or (before[2] and not p.enabled):
         ended = oidc.end_provider_sessions(s, p, "sso_provider_changed")
@@ -591,7 +613,7 @@ def forget_request(request_id: uuid.UUID, c: SsoAdmin, request: Request, s: DB):
 @router.get("/audit")
 def audit_log(c: AuditViewer, s: DB, action: str | None = None, actor: str | None = None,
               success: bool | None = None, before: int | None = None, since: datetime | None = None,
-              limit: int = Query(default=100, le=500)):
+              limit: int = Query(default=100, ge=1, le=500)):
     q = select(AuditEntry).order_by(AuditEntry.id.desc()).limit(limit)
     if action:
         q = q.where(AuditEntry.action == action)

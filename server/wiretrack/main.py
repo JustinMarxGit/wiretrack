@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import bootstrap, config, db, home, web, workflow
+from . import bootstrap, config, db, guard, home, web, workflow
 from .api import (
     admin,
     auth_routes,
@@ -73,8 +73,9 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="WireTrack", version=config.VERSION, lifespan=lifespan, docs_url="/api/docs",
-                  redoc_url=None, openapi_url="/api/openapi.json")
+    app = FastAPI(title="WireTrack", version=config.VERSION, lifespan=lifespan, redoc_url=None,
+                  docs_url="/api/docs" if config.API_DOCS else None,
+                  openapi_url="/api/openapi.json" if config.API_DOCS else None)
     for r in (home.router, auth_routes.router, me.router, admin.router, work.router, media.router,
               system.router, inventory.router, checklists.router, time.router, prefs.router, web.router,
               collab.router, inbox.router, templates.router, plan.router, queues.router, sync.router):
@@ -95,6 +96,8 @@ def create_app() -> FastAPI:
         if config.BASE_URL.startswith("https://"):
             h["Strict-Transport-Security"] = "max-age=31536000"
         return response
+
+    app.add_middleware(guard.BodyGuard, max_upload=media.MAX_BYTES)  # added last, so it runs first
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):

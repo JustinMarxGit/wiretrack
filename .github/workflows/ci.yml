@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   server:
     runs-on: ubuntu-latest
@@ -29,7 +32,9 @@ jobs:
       - name: OCR
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr
       - name: Python packages
-        run: pip install -r requirements.txt pytest ruff shellcheck-py
+        run: |
+          pip install --require-hashes -r requirements.txt
+          pip install pytest ruff shellcheck-py
       - name: Tests
         run: python -m pytest -q
       - name: Lint

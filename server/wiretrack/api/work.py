@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import activity, audit, config, settings, workflow
 from ..auth import Caller, CurrentCaller, client_ip, now, requires
 from ..db import DB
-from ..errors import bad_request, forbidden, not_found
+from ..errors import bad_request, conflict, forbidden, not_found
 from ..models import (
     Media,
     Note,
@@ -330,8 +330,9 @@ PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 
 @router.get("/tickets")
 def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = "", open: bool | None = None,
-                 site_id: uuid.UUID | None = None, assignee: str = "", limit: int = Query(default=100, le=500),
-                 offset: int = 0, sort: str = "updated", tag: str = "", due: str = "", following: bool = False,
+                 site_id: uuid.UUID | None = None, assignee: str = "", limit: int = Query(default=100, ge=1, le=500),
+                 offset: int = Query(default=0, ge=0), sort: str = "updated", tag: str = "", due: str = "",
+                 following: bool = False,
                  sent_to_me: bool = False, queue: str = ""):
     query = select(Ticket)
     mine = select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)
@@ -438,6 +439,8 @@ def create_ticket(body: NewTicket, c: requires("tickets.create"), request: Reque
     if body.id:
         existing = s.get(Ticket, body.id)
         if existing is not None:
+            if not can_see(c, existing, s):
+                raise conflict("That id is already used.", "id_taken")
             return _render(s, [existing])[0]  # a retry from the phone
     _check_fields(s, c, body.status, body.priority, body.site_id, body.assignee_id)
     day = today()
@@ -551,6 +554,8 @@ class TicketChange(BaseModel):
     clear_queue: bool = False
     # Written with a status change (some statuses ask for one); goes on the ticket as a note
     note: str | None = Field(default=None, max_length=20000)
+    # The phone's id for that note, so a change it sends twice (no answer the first time) adds it once
+    note_id: uuid.UUID | None = None
 
 
 @router.patch("/tickets/{ticket_id}")
@@ -562,7 +567,8 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
     if body.status is not None:
         workflow.check(s, c, t, body.status, body.note)
     changes = body.model_dump(exclude_none=True, exclude={"clear_site", "clear_assignee", "clear_due_date",
-                                                          "clear_due_time", "clear_queue", "queue_id", "note"})
+                                                          "clear_due_time", "clear_queue", "queue_id", "note",
+                                                          "note_id"})
     if "title" in changes:
         changes["title"] = changes["title"].strip()
     if "tags" in changes:
@@ -579,8 +585,8 @@ def update_ticket(ticket_id: uuid.UUID, body: TicketChange, c: requires("tickets
         t.due_date, t.due_time = None, None
     if body.clear_due_time:
         t.due_time = None
-    if body.note and body.note.strip():
-        s.add(Note(ticket_id=t.id, author_id=c.user.id, body=body.note.strip()))
+    if body.note and body.note.strip() and not (body.note_id and s.get(Note, body.note_id)):
+        s.add(Note(id=body.note_id or uuid.uuid4(), ticket_id=t.id, author_id=c.user.id, body=body.note.strip()))
     if body.clear_queue and t.queue_id is not None:
         workflow.set_queue(s, c.user, t, None)
     elif body.queue_id and body.queue_id != t.queue_id:
@@ -639,13 +645,36 @@ def record_changes(s: Session, c: Caller, t: Ticket, before: dict, message: str 
         workflow.apply(s, c, t, before["status"])
 
 
+def stand_alone(s: Session, c: Caller, t: Ticket, main: Ticket | None) -> None:
+    """Undoes an absorb: the ticket gets back the status it had."""
+    last = s.scalar(select(TicketEvent).where(TicketEvent.ticket_id == t.id, TicketEvent.action == "absorbed_into")
+                    .order_by(TicketEvent.created_at.desc()).limit(1))
+    was = (last.details.get("was") if last else None) or "open"
+    t.status = was if was in {st["key"] for st in statuses(s)} else \
+        next(st["key"] for st in statuses(s) if not st["closed"])
+    t.closed_at = now() if t.status in closed_keys(s) else None
+    t.absorbed_into_id = None
+    t.updated_at = now()
+    activity.event(s, t, c.user, "separated", number=main.number if main else None)
+
+
 @router.delete("/tickets/{ticket_id}")
 def delete_ticket(ticket_id: uuid.UUID, c: requires("tickets.delete"), request: Request, s: DB, confirm: str = ""):
     """Deleting needs the ticket number typed again (?confirm=20261129-1), so a slip can't do it."""
+    from ..models import Item, ItemEvent
     from .media import remove_files
     t = _ticket(s, c, ticket_id)
     if confirm.strip() != t.number:
         raise bad_request(f"Type the ticket number ({t.number}) to delete it.", "confirm_number")
+    # Parts set aside for it go back to stock, and tickets it had absorbed stand on their own again
+    for item in s.scalars(select(Item).where(Item.ticket_id == t.id, Item.status == "allocated").with_for_update()):
+        item.status, item.ticket_id, item.site_id, item.updated_at = "in_stock", None, None, now()
+        s.add(ItemEvent(item_id=item.id, actor_id=c.user.id, actor_name=activity.name_of(c.user), action="status",
+                        details={"status": "In stock", "quantity": item.quantity,
+                                 "note": f"Ticket {t.number} was deleted"}))
+    for child in s.scalars(select(Ticket).where(Ticket.absorbed_into_id == t.id)).all():
+        stand_alone(s, c, child, t)
+    s.flush()
     media = s.scalars(select(Media).where(Media.ticket_id == t.id)).all()
     for m in media:
         tombstone(s, "media", m.id)
@@ -674,6 +703,8 @@ def add_note(ticket_id: uuid.UUID, body: NoteBody, c: requires("tickets.edit"), 
     if body.visibility not in ("internal", "external"):
         raise bad_request("visibility must be internal or external.")
     if body.id and (existing := s.get(Note, body.id)):
+        if existing.ticket_id != t.id:
+            raise conflict("That id is already used.", "id_taken")
         return note_json(existing, _names(s, [existing.author_id]))
     n = Note(ticket_id=t.id, author_id=c.user.id, body=body.body.strip(), visibility=body.visibility)
     if body.id:
@@ -713,6 +744,7 @@ def edit_note(note_id: uuid.UUID, body: NoteChange, c: requires("tickets.edit"),
     n = _note(s, c, note_id)
     n.body = body.body.strip()
     n.edited_at = now()
+    s.get(Ticket, n.ticket_id).updated_at = now()
     s.flush()
     s.refresh(n)
     return note_json(n, _names(s, [n.author_id]))
@@ -722,5 +754,6 @@ def edit_note(note_id: uuid.UUID, body: NoteChange, c: requires("tickets.edit"),
 def delete_note(note_id: uuid.UUID, c: requires("tickets.edit"), s: DB):
     n = _note(s, c, note_id)
     tombstone(s, "notes", n.id)
+    s.get(Ticket, n.ticket_id).updated_at = now()  # so phones fetch the ticket again, without the note
     s.delete(n)
     return {"ok": True}

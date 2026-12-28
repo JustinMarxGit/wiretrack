@@ -157,7 +157,7 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
     using?.let { s -> SuggestionDialog(app, s, onDismiss = { using = null }) { using = null; reload++ } }
 
     Scaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) },
+        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, "Add time") },
             text = { Text("Add time") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -356,11 +356,11 @@ fun EntryDialog(app: WireTrackApp, entry: TimeEntry?, presetTicket: Ticket?, onD
                 Muted(if (mins >= 0) duration(mins.toInt()) else "The end is before the start")
                 OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
                 ErrorBox(error)
-                if (entry != null) TextButton(onClick = {
+                if (entry != null) DeleteButton("Delete this entry") {
                     scope.launch {
                         try { app.api.deleteTimeEntry(entry.id); onDone() } catch (e: Exception) { error = e.friendly() }
                     }
-                }) { Text("Delete this entry", color = MaterialTheme.colorScheme.error) }
+                }
             }
         },
         confirmButton = {

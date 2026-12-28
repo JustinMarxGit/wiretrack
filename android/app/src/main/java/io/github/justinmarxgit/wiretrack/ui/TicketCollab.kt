@@ -325,9 +325,9 @@ fun TicketRelations(app: WireTrackApp, t: Ticket, canEdit: Boolean, open: (Sub) 
             ListItem(headlineContent = { Text("${l.ticket.number} ${l.ticket.title}") },
                 supportingContent = { Text(how + " · " + MetaCache.label(l.ticket.status)) },
                 trailingContent = if (canEdit) { {
-                    TextButton(onClick = {
+                    DeleteButton("Unlink", "Tap again") {
                         scope.launch { try { app.api.unlink(l.id); changed() } catch (e: Exception) { error = e.friendly() } }
-                    }) { Text("Unlink") }
+                    }
                 } } else null,
                 modifier = Modifier.clickable { open(Sub.Ticket(l.ticket.id)) })
         }
@@ -512,8 +512,10 @@ private fun EditNoteDialog(app: WireTrackApp, n: Note, onDismiss: () -> Unit, on
 
 /** The note box, with @name suggestions while typing. */
 @Composable
-fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdded: () -> Unit, onError: (String) -> Unit) {
+fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdded: () -> Unit) {
     val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val restored = hadDraft("note:$ticketId")
     var text by rememberDraft("note:$ticketId")
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
@@ -532,15 +534,17 @@ fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdd
                     }
                 }
                 Muted("@name tells someone.")
+                ErrorBox(error)
             }
         },
         confirmButton = {
-            TextButton(enabled = text.isNotBlank(), onClick = {
+            TextButton(enabled = text.isNotBlank() && !busy, onClick = {
+                busy = true; error = null
                 scope.launch {
                     try { app.api.addNote(ticketId, text.trim()); Drafts.clear("note:$ticketId"); onAdded() }
-                    catch (e: Exception) { onError(e.friendly()) }
+                    catch (e: Exception) { error = e.friendly() } finally { busy = false }
                 }
-            }) { Text("Add note") }
+            }) { Text(if (busy) "Adding…" else "Add note") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
@@ -727,10 +731,7 @@ fun StatusesScreen(app: WireTrackApp, onBack: () -> Unit) {
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SWATCHES.forEach { c ->
-                            Box(Modifier.size(30.dp).background(parseColor(c)!!, CircleShape).clickable { rows[i] = st.copy(color = c) },
-                                contentAlignment = Alignment.Center) {
-                                if (c.equals(st.color, true)) Text("✓", color = Color.White)
-                            }
+                            Swatch(c, c.equals(st.color, true)) { rows[i] = st.copy(color = c) }
                         }
                     }
                 }
@@ -858,6 +859,7 @@ private fun RecurringDialog(app: WireTrackApp, r: RecurringRule?, onDismiss: () 
     var site by remember { mutableStateOf(r?.siteId?.let { Site(it, r.site ?: "") }) }
     var assignee by remember { mutableStateOf(r?.assigneeId?.let { Person(it, r.assignee ?: "") }) }
     var active by remember { mutableStateOf(r?.active ?: true) }
+    var busy by remember { mutableStateOf(false) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
     var pickingSite by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -888,13 +890,14 @@ private fun RecurringDialog(app: WireTrackApp, r: RecurringRule?, onDismiss: () 
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Active", Modifier.weight(1f)); Switch(active, { active = it }) }
                 ErrorBox(error)
-                if (r != null) TextButton(onClick = {
+                if (r != null) DeleteButton("Delete", "Tap again: no more of these tickets") {
                     scope.launch { try { app.api.deleteRecurring(r.id); onSaved() } catch (e: Exception) { error = e.friendly() } }
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && title.isNotBlank() && (every.toIntOrNull() ?: 0) > 0, onClick = {
+            TextButton(enabled = !busy && name.isNotBlank() && title.isNotBlank() && (every.toIntOrNull() ?: 0) > 0, onClick = {
+                busy = true; error = null
                 scope.launch {
                     try {
                         app.api.saveRecurring(r?.id, buildJsonObject {
@@ -904,7 +907,7 @@ private fun RecurringDialog(app: WireTrackApp, r: RecurringRule?, onDismiss: () 
                             site?.let { put("site_id", it.id) }; assignee?.let { put("assignee_id", it.id) }
                         })
                         onSaved()
-                    } catch (e: Exception) { error = e.friendly() }
+                    } catch (e: Exception) { error = e.friendly() } finally { busy = false }
                 }
             }) { Text("Save") }
         },

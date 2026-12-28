@@ -139,7 +139,8 @@ object MetaCache {
 @Composable
 fun priorityColor(priority: String): Color = when (priority) {
     "urgent" -> MaterialTheme.colorScheme.error
-    "high" -> Color(0xFFE8A10F)
+    // The app's amber can't be read on a light background
+    "high" -> if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFE8A10F) else Color(0xFF8A5A00)
     "low" -> MaterialTheme.colorScheme.outline
     else -> MaterialTheme.colorScheme.secondary
 }
@@ -213,6 +214,8 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
         tags = runCatching { app.api.ticketTags() }.getOrDefault(tags)
     }
 
+    // Another list: what was selected may not be in it, and would be changed without being seen
+    LaunchedEffect(query, filter, atSite?.id, tag, queuePick) { selected.clear() }
     var bulkStatus by remember { mutableStateOf(false) }
     var bulkSend by remember { mutableStateOf(false) }
     var bulkPriority by remember { mutableStateOf(false) }
@@ -273,7 +276,7 @@ fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
         floatingActionButton = {
             if (canCreate && selected.isEmpty()) ExtendedFloatingActionButton(
                 onClick = { open(Sub.NewTicket(null)) },
-                icon = { Icon(Icons.Outlined.Add, null) },
+                icon = { Icon(Icons.Outlined.Add, "New ticket") },
                 text = { Text("New ticket") },
             )
         },
@@ -596,7 +599,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var noteText by remember { mutableStateOf("") }
     var addingNote by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
-    var pendingCamera by remember { mutableStateOf<Uri?>(null) }
+    var pendingCamera by rememberSaveable { mutableStateOf<Uri?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
@@ -644,8 +647,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     if (editing && t != null) {
         EditTicketDialog(app, t, onDismiss = { editing = false }) { editing = false; reload++ }
     }
-    if (addingNote) NoteDialog(app, id, onDismiss = { addingNote = false }, onAdded = { addingNote = false; reload++ },
-        onError = { error = it })
+    if (addingNote) NoteDialog(app, id, onDismiss = { addingNote = false }, onAdded = { addingNote = false; reload++ })
     if (sending && t != null) SendDialog(app, listOf(t.id), "Send ${t.number} to…", onDismiss = { sending = false }) {
         sending = false; reload++
     }

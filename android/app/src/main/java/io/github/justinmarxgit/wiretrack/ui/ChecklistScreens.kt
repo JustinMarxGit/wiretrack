@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +59,7 @@ import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -86,9 +89,9 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
     val who = remember { mutableStateMapOf<String, String>() }
     var error by remember { mutableStateOf<String?>(null) }
     val pending = remember { mutableMapOf<String, Job>() }
-    var photoFor by remember { mutableStateOf<String?>(null) }
+    var photoFor by rememberSaveable { mutableStateOf<String?>(null) }
     var signFor by remember { mutableStateOf<String?>(null) }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(runId) {
         if (runId == null) return@LaunchedEffect
@@ -106,16 +109,34 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
         blocks?.let { Checklist.evaluate(it, run?.item ?: JsonObject(emptyMap()), answers.toMap()) }
     }
 
+    // Typed but not sent yet; one at a time, so a quick second answer never arrives before the first
+    val unsent = remember { mutableMapOf<String, JsonElement>() }
+    val sending = remember { kotlinx.coroutines.sync.Mutex() }
+    // Pressing back straight after typing still saves the last answer
+    androidx.compose.runtime.DisposableEffect(runId) {
+        onDispose {
+            val left = unsent.toMap()
+            unsent.clear()
+            if (runId != null && left.isNotEmpty()) kotlinx.coroutines.MainScope().launch {
+                left.forEach { (k, v) -> sending.withLock { runCatching { app.api.answer(runId, k, v) } } }
+            }
+        }
+    }
+
     fun save(key: String, value: JsonElement, debounce: Long = 0) {
         if (value is JsonNull || (value is JsonPrimitive && value.isString && value.content.isEmpty()) ||
             (value is JsonArray && value.isEmpty()) || (value is JsonPrimitive && value.booleanOrNull == false)) answers.remove(key)
         else answers[key] = value
         val id = runId ?: return
         pending[key]?.cancel()
+        unsent[key] = value
         pending[key] = scope.launch {
             if (debounce > 0) delay(debounce)
             try {
-                val r = app.api.answer(id, key, value)
+                val r = sending.withLock {
+                    unsent.remove(key)
+                    app.api.answer(id, key, value)
+                }
                 run = r
                 r.answers[key]?.let { who[key] = "${it.by} · ${shortTime(it.at)}" } ?: who.remove(key)
                 error = null
@@ -127,8 +148,11 @@ fun ChecklistRunScreen(app: WireTrackApp, runId: String?, preview: Pair<String, 
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val key = photoFor
         val uri = cameraUri
-        if (ok && key != null && uri != null && run != null) {
-            app.uploads.addToItem(run!!.itemId, uri, video = false)
+        // After Android closed the app behind the camera, the checklist may still be loading
+        if (ok && key != null && uri != null) scope.launch {
+            while (run == null && error == null) delay(100)
+            val r = run ?: return@launch
+            app.uploads.addToItem(r.itemId, uri, video = false)
             save(key, JsonPrimitive("photo taken ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())}"))
         }
     }
@@ -192,9 +216,11 @@ private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?
     val label = row.label + if (row.required) " *" else ""
     val current = (value as? JsonPrimitive)?.contentOrNull ?: ""
     when (block.s("input")) {
-        "check" -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
-            .clickable { onChange(JsonPrimitive((value as? JsonPrimitive)?.booleanOrNull != true), 0) }) {
-            Checkbox(checked = (value as? JsonPrimitive)?.booleanOrNull == true, onCheckedChange = { onChange(JsonPrimitive(it), 0) })
+        // One thing to tap and to read out: the box and its text together
+        "check" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable((value as? JsonPrimitive)?.booleanOrNull == true,
+                role = androidx.compose.ui.semantics.Role.Checkbox) { onChange(JsonPrimitive(it), 0) }) {
+            Checkbox(checked = (value as? JsonPrimitive)?.booleanOrNull == true, onCheckedChange = null)
             Text(label, Modifier.weight(1f))
         }
         "yes_no" -> {
@@ -210,16 +236,18 @@ private fun StepInput(row: Checklist.Row, block: JsonObject, value: JsonElement?
             val min = block.d("min")
             val max = block.d("max")
             val n = text.toDoubleOrNull()
-            val outOfRange = n != null && ((min != null && n < min) || (max != null && n > max))
+            fun fits(v: Double?) = v != null && (min == null || v >= min) && (max == null || v <= max)
+            val wrong = text.isNotEmpty() && !fits(n)
             OutlinedTextField(text, { t ->
-                text = t.filter { it.isDigit() || it == '.' || it == '-' }
+                text = numberText(t, minus = true)
                 val v = text.toDoubleOrNull()
-                if (text.isEmpty()) onChange(JsonNull, 600)
-                else if (v != null && !((min != null && v < min) || (max != null && v > max))) onChange(JsonPrimitive(v), 600)
-            }, label = { Text(label) }, singleLine = true, isError = outOfRange,
+                // A number that isn't allowed takes the earlier one away: what's saved is never something else than what's shown
+                onChange(if (v != null && fits(v)) JsonPrimitive(v) else JsonNull, 600)
+            }, label = { Text(label) }, singleLine = true, isError = wrong,
                 suffix = block.s("unit")?.takeIf { it.isNotBlank() }?.let { u -> { Text(u) } },
-                supportingText = if (min != null || max != null) ({
-                    Text(listOfNotNull(min?.let { "at least ${it.clean()}" }, max?.let { "at most ${it.clean()}" }).joinToString(", "))
+                supportingText = if (wrong || min != null || max != null) ({
+                    Text(listOfNotNull(if (wrong) "Not saved" else null, min?.let { "at least ${it.clean()}" },
+                        max?.let { "at most ${it.clean()}" }).joinToString(", "))
                 }) else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
         }

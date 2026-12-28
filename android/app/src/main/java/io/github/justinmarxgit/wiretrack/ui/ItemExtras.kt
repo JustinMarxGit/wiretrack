@@ -1,6 +1,5 @@
 package io.github.justinmarxgit.wiretrack.ui
 
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -70,7 +69,7 @@ import java.io.File
 /** While a password is on screen, screenshots and screen recording are blocked. */
 @Composable
 private fun SecureWhileShown() {
-    val activity = LocalContext.current as? Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -250,15 +249,24 @@ fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub
     }
 }
 
-internal suspend fun download(context: android.content.Context, app: WireTrackApp, d: ItemDocument): File = withContext(Dispatchers.IO) {
-    val dir = File(context.cacheDir, "media").apply { mkdirs() }
-    val out = File(dir, "${d.id}-${d.filename.filter { it.isLetterOrDigit() || it in "._-" }}")
-    if (!out.exists() || out.length() != d.size) {
-        app.api.client.newCall(Request.Builder().url(app.api.documentUrl(d.id)).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IllegalStateException("The document couldn't be loaded (${r.code}).")
-            out.outputStream().use { r.body.byteStream().copyTo(it) }
+/** Fetches a file under a temporary name first, so one that was cut off never passes for the whole thing. */
+internal fun fetchTo(app: WireTrackApp, url: String, out: File) {
+    val part = File(out.path + ".part")
+    try {
+        app.api.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("The server didn't give the file (${r.code}).")
+            part.outputStream().use { r.body.byteStream().copyTo(it) }
         }
-    }
+        if (!part.renameTo(out)) throw IllegalStateException("The file couldn't be kept on this phone.")
+    } finally { part.delete() }
+}
+
+/** A document from this phone when it was opened before (also without signal), else from the server. */
+internal suspend fun download(context: android.content.Context, app: WireTrackApp, d: ItemDocument): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "media/documents").apply { mkdirs() }
+    val out = File(dir, "${d.id}-${d.filename.filter { it.isLetterOrDigit() || it in "._-" }}")
+    // A document never changes: another version is another document
+    if (!out.exists()) fetchTo(app, app.api.documentUrl(d.id), out)
     out
 }
 

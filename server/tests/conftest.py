@@ -2,7 +2,11 @@
 
 import os
 import tempfile
+import time
 
+# The server under test runs on UTC, so "today" in the tests must too, or they fail between midnight here and there
+os.environ["TZ"] = os.environ["WIRETRACK_TZ"] = "UTC"
+time.tzset()
 os.environ.setdefault("LC_ALL", "C.UTF-8")
 os.environ.setdefault("LANG", "C.UTF-8")
 _tmp = tempfile.mkdtemp(prefix="wiretrack-test-")
@@ -54,6 +58,7 @@ def clean(database):
     from wiretrack import config
     shutil.rmtree(config.MEDIA_DIR, ignore_errors=True)
     auth_routes.login_limiter.reset()
+    auth_routes.sso_limiter.reset()
     oidc._discovery.clear()
     oidc._jwks.clear()
     oidc.transport = None
