@@ -22,11 +22,13 @@ log = logging.getLogger("wiretrack")
 settings.DEFAULTS["report"] = {"company": "", "address": "", "phone": "", "email": "", "footer": ""}
 
 PUNCT = {"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "...", "•": "*", "€": "EUR", "²": "2",
-         "³": "3", "→": "->", "✓": "v"}
+         "³": "3", "→": "->", "✓": "v",
+         # The PDF's font has no ohm sign, and "0.5 M?" on an insulation test is worse than useless
+         "kΩ": "kohm", "MΩ": "Mohm", "mΩ": "mohm", "Ω": "ohm", "≤": "<=", "≥": ">=", "−": "-"}
 
 
 def clean(text: str | None) -> str:
-    text = text or ""
+    text = (text or "").replace("\u2126", "Ω")  # some keyboards type the separate ohm character
     for a, b in PUNCT.items():
         text = text.replace(a, b)
     return text.encode("latin-1", "replace").decode("latin-1")
@@ -64,7 +66,7 @@ class JobCard(FPDF):
             self.set_text_color(90, 90, 90)
             self.multi_cell(0, 4.5, clean(line), new_x="LMARGIN", new_y="NEXT")
             self.set_text_color(0, 0, 0)
-        self.set_draw_color(138, 90, 0)
+        self.set_draw_color(11, 107, 70)
         self.set_line_width(0.6)
         self.line(16, self.get_y() + 2, 194, self.get_y() + 2)
         self.ln(6)

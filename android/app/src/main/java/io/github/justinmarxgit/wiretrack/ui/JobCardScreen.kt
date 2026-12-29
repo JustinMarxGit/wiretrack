@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -84,7 +83,7 @@ fun JobCardScreen(app: WireTrackApp, ticketId: String, number: String, open: (Su
     editingNote?.let { nid ->
         val original = data?.notes?.firstOrNull { it.id == nid }?.body ?: ""
         var text by remember(nid) { mutableStateOf(noteText[nid] ?: original) }
-        androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = { editingNote = null },
+        AlertDialog(properties = keepOpen, onDismissRequest = { editingNote = null },
             title = { Text("Note on the job card") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -92,7 +91,7 @@ fun JobCardScreen(app: WireTrackApp, ticketId: String, number: String, open: (Su
                     LongTextField(text, { text = it }, minLines = 4)
                 }
             },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { MainButton(onClick = {
                 if (text.trim() == original) noteText.remove(nid) else noteText[nid] = text.trim(); editingNote = null
             }) { Text("Done") } },
             dismissButton = { TextButton(onClick = { editingNote = null }) { Text("Cancel") } })

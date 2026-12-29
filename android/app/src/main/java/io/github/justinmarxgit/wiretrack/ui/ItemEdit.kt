@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -358,7 +357,7 @@ fun CategoryEditor(app: WireTrackApp, meta: InvMeta?, existing: InvCategory?, on
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && !busy, onClick = {
+            MainButton(enabled = name.isNotBlank() && !busy, onClick = {
                 busy = true; error = null
                 scope.launch {
                     try {
@@ -403,7 +402,7 @@ private fun NewPlaceDialog(app: WireTrackApp, onDismiss: () -> Unit, onSaved: (i
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = {
+            MainButton(enabled = name.isNotBlank(), onClick = {
                 scope.launch {
                     try { onSaved(app.api.createStockPlace(name.trim(), if (vehicle) "vehicle" else "store")) }
                     catch (e: Exception) { error = e.friendly() }

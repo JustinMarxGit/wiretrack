@@ -1,5 +1,12 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.outlined.MoreVert
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -16,7 +23,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -25,28 +31,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -72,13 +69,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.justinmarxgit.wiretrack.WireTrackApp
 import io.github.justinmarxgit.wiretrack.data.Drafts
-import io.github.justinmarxgit.wiretrack.data.hadDraft
 import io.github.justinmarxgit.wiretrack.data.rememberDraft
 import io.github.justinmarxgit.wiretrack.data.Ticket
 import io.github.justinmarxgit.wiretrack.data.TimeEntry
 import io.github.justinmarxgit.wiretrack.data.TimeReport
 import io.github.justinmarxgit.wiretrack.data.TimeSuggestion
-import io.github.justinmarxgit.wiretrack.data.TimerState
 import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -110,12 +105,10 @@ fun duration(minutes: Int): String = when {
     else -> "${minutes / 60}h ${minutes % 60}m"
 }
 
-private fun clock(seconds: Long) = "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+internal fun clock(seconds: Long) = "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
 
 private fun span(start: String, end: String?) =
     local(start).format(HM) + "–" + (end?.let { local(it).format(HM) } ?: "now")
-
-private fun TimeEntry.label() = ticketNumber?.let { "$it ${ticketTitle.orEmpty()}" } ?: site ?: "No ticket"
 
 // The Time tab ---------------------------------------------------------------------------------------
 
@@ -123,7 +116,7 @@ private fun TimeEntry.label() = ticketNumber?.let { "$it ${ticketTitle.orEmpty()
 fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
     val scope = rememberCoroutineScope()
     var entries by rememberCached<List<TimeEntry>>("time-tab")
-    var timer by rememberCached<TimerState>("timer")
+    val running by app.api.running.collectAsState()
     var suggestions by remember { mutableStateOf(ScreenCache.get<List<TimeSuggestion>>("suggestions") ?: emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -135,11 +128,12 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
     val tracking by app.tracker.enabled.collectAsState()
     val sent by app.offline.sent.collectAsState()
 
-    LaunchedEffect(reload, sent) {
+    // Stopping the timer adds an entry
+    LaunchedEffect(reload, sent, running?.id) {
         try {
             val start = LocalDate.now().minusDays(30).toString()
             entries = app.api.timeEntries(start = start)
-            timer = runCatching { app.api.timer() }.getOrNull()
+            runCatching { app.api.timer() }
             suggestions = runCatching { app.api.suggestions() }.getOrDefault(emptyList())
             error = null
         } catch (e: Exception) { error = e.friendly() }
@@ -156,55 +150,60 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
     }
     using?.let { s -> SuggestionDialog(app, s, onDismiss = { using = null }) { using = null; reload++ } }
 
-    Scaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, "Add time") },
-            text = { Text("Add time") })
+    var menu by remember { mutableStateOf(false) }
+    if (menu) ActSheet(null, listOf(Act("Time reports", Icons.Outlined.BarChart) { open(Sub.Reports) },
+        Act("Time on site", Icons.Outlined.LocationOn) { open(Sub.TimeOnSite) }), onDismiss = { menu = false })
+
+    Scaffold(contentWindowInsets = WindowInsets(0), topBar = {
+        AppBar({ Text("Time") }) {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Reports and time on site") }
+            HomeActions(app, open)
+        }
+    }, floatingActionButton = {
+        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Log time") })
     }) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Time", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                IconButton(onClick = { open(Sub.TimeOnSite) }) { Icon(Icons.Outlined.LocationOn, "Time on site") }
-                IconButton(onClick = { open(Sub.Reports) }) { Icon(Icons.Outlined.BarChart, "Reports") }
-            }
-            ErrorBox(error)
-            val list0 = entries.orEmpty()
-            val today0 = LocalDate.now()
-            val weekStart0 = today0.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            // The timer and the totals together, at the top
-            TimerCard(timer?.running,
-                today = list0.filter { local(it.startedAt).toLocalDate() == today0 }.sumOf { it.minutes },
-                week = list0.filter { !local(it.startedAt).toLocalDate().isBefore(weekStart0) }.sumOf { it.minutes },
-                here = here?.let { h -> "At ${h.name} since ${Instant.ofEpochMilli(h.since).atZone(ZoneId.systemDefault()).format(HM)}" },
-                onStart = { pickingTimer = true }, onStop = {
-                    scope.launch { try { app.api.stopTimer(); reload++ } catch (e: Exception) { error = e.friendly() } }
-                })
-            suggestions.forEach { s ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("You were at ${s.site}", style = MaterialTheme.typography.titleSmall)
-                            Text("${span(s.start, if (s.stillThere) null else s.end)} · ${duration(s.minutes)}")
-                        }
-                        Button(onClick = { using = s }) { Text("Add") }
+        val list = entries
+        val today = LocalDate.now()
+        val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        LazyColumn(Modifier.padding(padding).fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+            item(key = "top") {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(duration(list.orEmpty().filter { local(it.startedAt).toLocalDate() == today }.sumOf { it.minutes }) + " today",
+                            style = MaterialTheme.typography.headlineSmall)
+                        Muted(duration(list.orEmpty().filter { !local(it.startedAt).toLocalDate().isBefore(monday) }.sumOf { it.minutes }) + " this week")
+                        here?.let { h -> Muted("At ${h.name} since ${Instant.ofEpochMilli(h.since).atZone(ZoneId.systemDefault()).format(HM)}") }
+                    }
+                    // While it runs, the timer and Stop are in the bar just above the tabs
+                    if (running == null) OutlinedButton(onClick = { pickingTimer = true }) {
+                        Icon(Icons.Outlined.PlayArrow, null, Modifier.padding(end = 6.dp)); Text("Start timer")
                     }
                 }
+                HorizontalDivider()
             }
-            val list = entries
-            if (list == null && error == null) Loading()
-            if (list != null) {
-                val today = today0
-                if (list.isEmpty()) Muted("No time logged in the last 30 days.")
-                list.groupBy { local(it.startedAt).toLocalDate() }.forEach { (day, rows) ->
-                    Row(Modifier.padding(top = 8.dp)) {
-                        Text(if (day == today) "Today" else day.format(DAY), style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f))
+            error?.let { item(key = "error") { Box(Modifier.padding(16.dp)) { ErrorBox(it) } } }
+            items(suggestions) { s ->
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("You were at ${s.site}", fontWeight = FontWeight.SemiBold)
+                        Muted("${span(s.start, if (s.stillThere) null else s.end)}, ${duration(s.minutes)}")
+                    }
+                    TextButton(onClick = { using = s }) { Text("Log it") }
+                }
+                HorizontalDivider()
+            }
+            if (list == null && error == null) item { Box(Modifier.fillParentMaxHeight(0.5f)) { Loading() } }
+            if (list != null && list.isEmpty()) item { Empty("No time in the last 30 days", "Start the timer on a ticket, or log it afterwards.") }
+            list.orEmpty().groupBy { local(it.startedAt).toLocalDate() }.forEach { (day, rows) ->
+                item(key = "day $day") {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp)) {
+                        Text(if (day == today) "Today" else day.format(DAY), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         Text(duration(rows.sumOf { it.minutes }), style = MaterialTheme.typography.titleSmall)
                     }
-                    rows.forEach { e -> EntryRow(e, showUser = canViewAll) { if (!e.running) editing = e } }
                 }
+                items(rows, key = { it.id }) { e -> EntryRow(e, showUser = canViewAll) { if (!e.running) editing = e } }
             }
-            Spacer(Modifier.heightIn(min = 80.dp))
         }
     }
 }
@@ -212,39 +211,14 @@ fun TimeTab(app: WireTrackApp, canViewAll: Boolean, open: (Sub) -> Unit) {
 @Composable
 private fun EntryRow(e: TimeEntry, showUser: Boolean, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(e.label()) },
+        headlineContent = { Text(e.ticketTitle ?: e.site ?: "No ticket", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
         supportingContent = {
-            Text(listOfNotNull(span(e.startedAt, e.endedAt), duration(e.minutes),
-                e.user.takeIf { showUser || it.startsWith("You (") }, e.note.ifBlank { null }).joinToString(" · "))
+            Text(listOfNotNull(span(e.startedAt, e.endedAt), e.ticketNumber, e.user.takeIf { showUser || it.startsWith("You (") },
+                e.note.ifBlank { null }).joinToString(", "), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        trailingContent = { Text(if (e.running) "Running" else duration(e.minutes)) },
+        modifier = Modifier.clickable(onClick = onClick), inset = 16.dp,
     )
-}
-
-@Composable
-private fun TimerCard(running: TimeEntry?, today: Int, week: Int, here: String?, onStart: () -> Unit, onStop: () -> Unit) {
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(running?.id) {
-        while (running != null) { nowMs = System.currentTimeMillis(); delay(1000) }
-    }
-    HeaderCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                if (running == null) {
-                    Text("Today ${duration(today)}", style = MaterialTheme.typography.headlineSmall)
-                    Muted("This week ${duration(week)}")
-                } else {
-                    val secs = (nowMs - local(running.startedAt).toInstant().toEpochMilli()) / 1000
-                    Text(clock(secs.coerceAtLeast(0)), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
-                    Text(running.label(), style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-                here?.let { Muted(it) }
-            }
-            if (running == null) ActionIcon("Start the timer", Icons.Outlined.PlayArrow, onClick = onStart)
-            else ActionIcon("Stop the timer", Icons.Outlined.Stop, tint = MaterialTheme.colorScheme.error, onClick = onStop)
-        }
-    }
 }
 
 // Picking a ticket ----------------------------------------------------------------------------------
@@ -364,7 +338,7 @@ fun EntryDialog(app: WireTrackApp, entry: TimeEntry?, presetTicket: Ticket?, onD
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && !end.isBefore(start), onClick = {
+            MainButton(enabled = !busy && !end.isBefore(start), onClick = {
                 busy = true
                 scope.launch {
                     try {
@@ -415,7 +389,7 @@ private fun SuggestionDialog(app: WireTrackApp, s: TimeSuggestion, onDismiss: ()
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && end.isAfter(start), onClick = {
+            MainButton(enabled = !busy && end.isAfter(start), onClick = {
                 busy = true
                 scope.launch {
                     try {
@@ -447,16 +421,15 @@ private fun SuggestionDialog(app: WireTrackApp, s: TimeSuggestion, onDismiss: ()
 class TicketTimeState(private val app: WireTrackApp, private val scope: CoroutineScope, ticket: Ticket) {
     var ticket by mutableStateOf(ticket)
     var entries by mutableStateOf(ScreenCache.get<List<TimeEntry>>("time-ticket:${ticket.id}"))
-    var timer by mutableStateOf(ScreenCache.get<TimerState>("timer"))
     var suggestions by mutableStateOf(ScreenCache.get<List<TimeSuggestion>>("suggestions:${ticket.id}") ?: emptyList())
     var reload by mutableStateOf(0)
     var adding by mutableStateOf(false)
-    var showing by mutableStateOf(false)
+    var editing by mutableStateOf<TimeEntry?>(null)
     var error by mutableStateOf<String?>(null)
 
     /** Without the time permission there's no list, and the ticket shows no time at all. */
     val allowed get() = entries != null
-    val runningHere get() = timer?.running?.ticketId == ticket.id
+    val runningHere get() = app.api.running.value?.ticketId == ticket.id
     val minutes get() = entries.orEmpty().sumOf { it.minutes }
 
     fun toggleTimer() = scope.launch {
@@ -475,7 +448,7 @@ fun rememberTicketTime(app: WireTrackApp, ticket: Ticket): TicketTimeState {
     LaunchedEffect(ticket.id, state.reload) {
         state.entries = runCatching { app.api.timeEntries(ticketId = ticket.id) }.getOrNull()
             ?.also { ScreenCache.put("time-ticket:${ticket.id}", it) }
-        state.timer = runCatching { app.api.timer() }.getOrNull()?.also { ScreenCache.put("timer", it) }
+        runCatching { app.api.timer() }
         state.suggestions = runCatching { app.api.suggestions(ticketId = ticket.id) }.getOrDefault(emptyList())
             .also { ScreenCache.put("suggestions:${ticket.id}", it) }
     }
@@ -495,49 +468,38 @@ fun TicketTimeSuggestions(state: TicketTimeState) {
         SuggestionDialog(app, first, onDismiss = { using = null }) { using = null; state.reload++ }
     }
     state.suggestions.forEach { s ->
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("You were here ${span(s.start, if (s.stillThere) null else s.end)} (${duration(s.minutes)}).",
-                    Modifier.weight(1f))
-                Button(onClick = { using = s }) { Text("Add") }
-            }
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.medium).padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("You were here ${span(s.start, if (s.stillThere) null else s.end)} (${duration(s.minutes)}).", Modifier.weight(1f).padding(vertical = 8.dp))
+            TextButton(onClick = { using = s }) { Text("Log it") }
         }
     }
 }
 
-/** Add time, and the list of time on the ticket (tap one to change it). */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Logging time on the ticket, and changing it. */
 @Composable
 fun TicketTimeDialogs(state: TicketTimeState) {
     val app = LocalContext.current.applicationContext as WireTrackApp
-    var editing by remember { mutableStateOf<TimeEntry?>(null) }
     if (state.adding) EntryDialog(app, null, state.ticket, onDismiss = { state.adding = false }) {
         state.adding = false; state.reload++
     }
-    editing?.let { e -> EntryDialog(app, e, state.ticket, onDismiss = { editing = null }) { editing = null; state.reload++ } }
-    if (state.showing) ModalBottomSheet(onDismissRequest = { state.showing = false }) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Time · ${duration(state.minutes)}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = { state.showing = false; state.adding = true }) { Icon(Icons.Outlined.MoreTime, "Add time") }
-            }
-            val list = state.entries.orEmpty()
-            if (list.isEmpty()) Muted("No time on this ticket yet.")
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                list.forEach { e ->
-                    Column(Modifier.fillMaxWidth().clickable(enabled = !e.running) { editing = e }.padding(vertical = 8.dp)) {
-                        Row {
-                            Text(e.user, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                            Text(if (e.running) "running" else duration(e.minutes), style = MaterialTheme.typography.labelLarge)
-                        }
-                        Muted("${local(e.startedAt).format(DAY)} · ${span(e.startedAt, e.endedAt)}")
-                        if (e.note.isNotBlank()) Text(e.note, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        }
+    state.editing?.let { e -> EntryDialog(app, e, state.ticket, onDismiss = { state.editing = null }) { state.editing = null; state.reload++ } }
+}
+
+/** The Time tab of a ticket: who worked on it and when; tap one to change it. */
+@Composable
+fun TicketTimeList(state: TicketTimeState, canAdd: Boolean) {
+    val list = state.entries.orEmpty()
+    if (list.isEmpty()) Muted("No time on this ticket yet.")
+    Column {
+        Column { list.forEach { e ->
+            ListItem(headlineContent = { Text(e.user) },
+                supportingContent = { Text(listOfNotNull("${local(e.startedAt).format(DAY)}, ${span(e.startedAt, e.endedAt)}", e.note.ifBlank { null }).joinToString("\n")) },
+                trailingContent = { Text(if (e.running) "Running" else duration(e.minutes), fontWeight = FontWeight.SemiBold) },
+                modifier = Modifier.clickable(enabled = !e.running) { state.editing = e })
+        } }
     }
+    if (canAdd) SecondButton("Log time", { state.adding = true })
 }
 
 // Reports --------------------------------------------------------------------------------------------

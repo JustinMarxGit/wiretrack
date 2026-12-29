@@ -22,18 +22,14 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -136,7 +132,7 @@ fun SendDialog(app: WireTrackApp, ticketIds: List<String>, title: String, onDism
             }
         },
         confirmButton = {
-            TextButton(enabled = to != null && !busy, onClick = {
+            MainButton(enabled = to != null && !busy, onClick = {
                 busy = true
                 scope.launch {
                     try {
@@ -194,7 +190,7 @@ fun AbsorbDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit, onDone: ()
             }
         },
         confirmButton = {
-            TextButton(enabled = chosen.isNotEmpty() && !busy, onClick = {
+            MainButton(enabled = chosen.isNotEmpty() && !busy, onClick = {
                 busy = true
                 scope.launch {
                     try { app.api.absorb(t.id, chosen.toList()); onDone() } catch (e: Exception) { error = e.friendly(); busy = false }
@@ -244,7 +240,7 @@ fun MergeIntoDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit, onDone:
             }
         },
         confirmButton = {
-            TextButton(enabled = chosen != null && !busy, onClick = {
+            MainButton(enabled = chosen != null && !busy, onClick = {
                 busy = true
                 scope.launch {
                     try { val main = app.api.absorb(chosen!!.id, listOf(t.id)); onDone(main) }
@@ -309,10 +305,10 @@ fun TicketRelations(app: WireTrackApp, t: Ticket, canEdit: Boolean, open: (Sub) 
     }
     if (t.absorbed.isNotEmpty()) {
         Text("Absorbed tickets (${t.absorbed.size})", style = MaterialTheme.typography.titleSmall)
-        t.absorbed.forEach { a ->
+        Column { t.absorbed.forEach { a ->
             ListItem(headlineContent = { Text("${a.number} was absorbed") }, supportingContent = { Text(a.title) },
                 modifier = Modifier.clickable { open(Sub.Ticket(a.id)) })
-        }
+        } }
     }
     if (t.links.isNotEmpty()) {
         Text("Linked tickets", style = MaterialTheme.typography.titleSmall)
@@ -362,8 +358,10 @@ private fun eventText(e: TicketEvent): String {
         "unlinked" -> "unlinked ${d.str("number")}"
         "part" -> "${if (d.str("how") == "installed") "installed" else "added"} ${d.str("amount")} ${d.str("name")}" +
             (d.str("spot")?.let { " at $it" } ?: "")
-        "time" -> if (d.str("running") == "true") "${d.str("who")} started the timer"
-            else "logged ${d.str("minutes")?.toIntOrNull()?.let { duration(it) } ?: "time"} for ${d.str("who")}"
+        // "for …" only when someone logged it for another person
+        "time" -> { val other = d.str("who")?.takeIf { it != e.actor }
+            if (d.str("running") == "true") "started the timer" + (other?.let { " for $it" } ?: "")
+            else "logged ${d.str("minutes")?.toIntOrNull()?.let { duration(it) } ?: "time"}" + (other?.let { " for $it" } ?: "") }
         "recurring" -> "made by the recurring ticket \"${d.str("name")}\""
         "queue" -> d.str("to")?.let { "put it in the $it queue" } ?: "took it out of its queue"
         "rule" -> "noticed it had waited ${d.str("hours")?.toDoubleOrNull()?.let { h ->
@@ -379,14 +377,15 @@ private fun eventText(e: TicketEvent): String {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolean, open: (Sub) -> Unit, changed: () -> Unit) {
+fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolean, open: (Sub) -> Unit, notesOnly: Boolean = false,
+                 changed: () -> Unit) {
     var editing by remember { mutableStateOf<Note?>(null) }
     editing?.let { n -> EditNoteDialog(app, n, onDismiss = { editing = null }) { editing = null; changed() } }
     data class Line(val at: java.time.Instant, val iso: String, val actor: String, val note: Note? = null,
                     val event: TicketEvent? = null)
     fun instant(iso: String) = runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull() ?: java.time.Instant.MAX
     val lines = (t.notesList.map { Line(instant(it.createdAt), it.createdAt, it.author, note = it) } +
-        t.history.map { Line(instant(it.createdAt), it.createdAt, it.actor, event = it) }).sortedByDescending { it.at }
+        (if (notesOnly) emptyList() else t.history).map { Line(instant(it.createdAt), it.createdAt, it.actor, event = it) }).sortedByDescending { it.at }
     // Events by the same person within two minutes of each other go under one header
     val groups = mutableListOf<MutableList<Line>>()
     lines.forEach { l ->
@@ -395,16 +394,17 @@ fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolea
             java.time.Duration.between(last.at, l.at).abs() <= java.time.Duration.ofMinutes(2)) groups.last().add(l)
         else groups.add(mutableListOf(l))
     }
-    if (lines.isEmpty()) Muted("No notes yet.")
+    if (lines.isEmpty()) Empty("No notes yet", "What was found, done or needed.")
     groups.forEach { g ->
         val first = g.first()
         val n = first.note
         if (n != null) {
             val mine = canEditAll || (myId != null && n.authorId == myId)
             val waiting = n.author.startsWith("You (")
+            // Notes are what people read; everything else that happened is one quiet line
             Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
                 Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 12.dp)) {
-                    ActivityHeader(n.author, shortTime(n.createdAt) + if (n.editedAt != null) " · edited" else "") {
+                    ActivityHeader(n.author, ago(n.createdAt) + if (n.editedAt != null) " · edited" else "") {
                         if (mine && !waiting) IconButton(onClick = { editing = n }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Outlined.Edit, "Change note", Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -426,8 +426,8 @@ fun ActivityList(app: WireTrackApp, t: Ticket, myId: String?, canEditAll: Boolea
                 }
             }
         } else {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                ActivityHeader(first.actor, shortTime(first.iso)) {}
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp)) {
+                ActivityHeader(first.actor, ago(first.iso)) {}
                 g.forEach { l -> EventLine(l.event!!, open) }
             }
         }
@@ -538,7 +538,7 @@ fun NoteDialog(app: WireTrackApp, ticketId: String, onDismiss: () -> Unit, onAdd
             }
         },
         confirmButton = {
-            TextButton(enabled = text.isNotBlank() && !busy, onClick = {
+            MainButton(enabled = text.isNotBlank() && !busy, onClick = {
                 busy = true; error = null
                 scope.launch {
                     try { app.api.addNote(ticketId, text.trim()); Drafts.clear("note:$ticketId"); onAdded() }
@@ -634,20 +634,21 @@ fun InboxScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     }) {
         ErrorBox(error)
         val list = items ?: return@Page Loading()
-        if (list.isEmpty()) Muted("Nothing here yet.")
-        list.forEach { n ->
-            Surface(color = if (n.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer,
-                shape = MaterialTheme.shapes.medium, onClick = {
+        if (list.isEmpty()) Empty("Nothing new", "Tickets sent to you, mentions and reminders come here.")
+        Column { list.forEach { n ->
+            ListItem(headlineContent = { Text(n.title, fontWeight = if (n.read) null else FontWeight.SemiBold) },
+                supportingContent = {
+                    Column {
+                        if (n.body.isNotBlank()) Text(n.body, maxLines = 3, color = MaterialTheme.colorScheme.onSurface)
+                        Text(ago(n.createdAt))
+                    }
+                },
+                trailingContent = if (n.read) null else { { Dot(MaterialTheme.colorScheme.primary) } },
+                modifier = Modifier.clickable {
                     scope.launch { runCatching { app.api.markRead(ids = listOf(n.id)) }; app.alerts.refresh() }
                     n.ticketId?.let { open(Sub.Ticket(it)) }
-                }) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    Text(n.title, fontWeight = if (n.read) null else FontWeight.Bold)
-                    if (n.body.isNotBlank()) Text(n.body, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
-                    Muted(shortTime(n.createdAt))
-                }
-            }
-        }
+                })
+        } }
     }
 }
 
@@ -759,7 +760,7 @@ fun TicketTemplatesScreen(app: WireTrackApp, onBack: () -> Unit) {
     Page("Ticket templates", onBack = onBack) {
         Muted("Common jobs. On New ticket, tap one to fill in the title, description, priority and tags.")
         ErrorBox(error)
-        list?.forEach { t ->
+        Column { list?.forEach { t ->
             ListItem(headlineContent = { Text(t.name) }, supportingContent = { Text(t.title) },
                 trailingContent = {
                     TextButton(onClick = {
@@ -767,7 +768,7 @@ fun TicketTemplatesScreen(app: WireTrackApp, onBack: () -> Unit) {
                     }) { Text("Delete") }
                 },
                 modifier = Modifier.clickable { editing = t })
-        }
+        } }
         SecondButton("+ New template", { adding = true })
     }
 }
@@ -793,7 +794,7 @@ private fun TemplateDialog(app: WireTrackApp, t: TicketTemplate?, onDismiss: () 
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && title.isNotBlank(), onClick = {
+            MainButton(enabled = name.isNotBlank() && title.isNotBlank(), onClick = {
                 scope.launch {
                     try {
                         app.api.saveTicketTemplate(t?.id, buildJsonObject {
@@ -826,7 +827,7 @@ fun RecurringScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) 
         Muted("Tickets made automatically, e.g. a yearly inspection at a site. The new ticket is due on its day, " +
             "and whoever it's for is told.")
         ErrorBox(error)
-        list?.forEach { r ->
+        Column { list?.forEach { r ->
             val unit = UNITS.firstOrNull { it.first == r.unit }?.second ?: r.unit
             ListItem(headlineContent = { Text(r.name) },
                 supportingContent = { Text(listOfNotNull("Every ${if (r.every == 1) unit.dropLast(1) else "${r.every} $unit"}",
@@ -840,7 +841,7 @@ fun RecurringScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) 
                     }) { Text("Make now") }
                 },
                 modifier = Modifier.clickable { editing = r })
-        }
+        } }
         SecondButton("+ New recurring ticket", { adding = true })
     }
 }
@@ -896,7 +897,7 @@ private fun RecurringDialog(app: WireTrackApp, r: RecurringRule?, onDismiss: () 
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && name.isNotBlank() && title.isNotBlank() && (every.toIntOrNull() ?: 0) > 0, onClick = {
+            MainButton(enabled = !busy && name.isNotBlank() && title.isNotBlank() && (every.toIntOrNull() ?: 0) > 0, onClick = {
                 busy = true; error = null
                 scope.launch {
                     try {
@@ -949,20 +950,5 @@ fun ReportDetailsScreen(app: WireTrackApp, onBack: () -> Unit) {
                 } catch (e: Exception) { error = e.friendly() }
             }
         })
-    }
-}
-
-/** One line under a ticket's title: due, tags, followers. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun TicketBadges(t: Ticket) {
-    val bits = listOfNotNull(dueText(t), t.tags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" })
-    if (bits.isEmpty()) return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        dueText(t)?.let {
-            Text(it + if (t.overdue) " · overdue" else "", style = MaterialTheme.typography.labelLarge,
-                color = if (t.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        t.tags.forEach { Text("#$it", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
     }
 }

@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,11 +56,11 @@ fun OfflineScreen(app: WireTrackApp, me: Me?, onBack: () -> Unit) {
         Text("Waiting to send (${outbox.size})", style = MaterialTheme.typography.titleSmall)
         if (outbox.isEmpty()) Muted("Nothing waiting.")
         else SecondButton("Send now", onClick = { app.offline.flush(app.api) }, enabled = online)
-        outbox.forEach { p ->
+        Column { outbox.forEach { p ->
             ListItem(headlineContent = { Text(p.label) },
                 supportingContent = { Text(whenText(p.createdAt)) },
                 trailingContent = { TextButton(onClick = { app.offline.discard(p) }) { Text("Discard") } })
-        }
+        } }
 
         if (problems.isNotEmpty()) {
             Text("Couldn't be saved", style = MaterialTheme.typography.titleSmall)

@@ -18,12 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -114,7 +112,7 @@ fun StatusChangeDialog(t: Ticket, st: StatusDef, needs: List<String>, onDismiss:
             }
         },
         confirmButton = {
-            TextButton(enabled = !wantsNote || note.isNotBlank(), onClick = { onConfirm(note.trim().ifBlank { null }) }) {
+            MainButton(enabled = !wantsNote || note.isNotBlank(), onClick = { onConfirm(note.trim().ifBlank { null }) }) {
                 Text("Set to ${st.label}")
             }
         },
@@ -236,7 +234,7 @@ private fun QueueEditDialog(app: WireTrackApp, q: QueueInfo?, people: List<Perso
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = {
+            MainButton(enabled = name.isNotBlank(), onClick = {
                 scope.launch {
                     try { app.api.saveQueue(q?.id, name.trim(), about.trim(), color, members.toList()); onDone() }
                     catch (e: Exception) { error = e.friendly() }
@@ -345,7 +343,7 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
         HorizontalDivider()
         Text("Limits per status", style = MaterialTheme.typography.titleMedium)
         Muted("Who can set each status, which statuses can come after it, and what a ticket needs first.")
-        statuses.forEach { st ->
+        Column { statuses.forEach { st ->
             val lim = d.workflow.statuses[st.key] ?: StatusLimits()
             val bits = buildList {
                 if (lim.roles.isNotEmpty() || lim.queues.isNotEmpty()) add("Only " + (d.roles.filter { it.id in lim.roles }.map { it.name } +
@@ -356,9 +354,8 @@ fun WorkflowScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
             ListItem(headlineContent = { StatusPill(st.label, closed = st.closed, color = statusColor(st.key)) },
                 supportingContent = { Text(bits.joinToString(" · ").ifBlank { "Anyone, any time" }) },
                 modifier = Modifier.clickable { editingStatus = st })
-        }
+        } }
 
-        HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Admins can always move tickets", style = MaterialTheme.typography.titleSmall)
@@ -510,7 +507,7 @@ private fun RuleDialog(rule: WorkflowRule, statuses: List<StatusDef>, queues: Li
         },
         confirmButton = {
             val n = hours.toIntOrNull()
-            TextButton(enabled = r.name.isNotBlank() && (r.`when` == "created" || !r.to.isNullOrBlank()) &&
+            MainButton(enabled = r.name.isNotBlank() && (r.`when` == "created" || !r.to.isNullOrBlank()) &&
                 (r.`when` != "waiting" || (n != null && n > 0)), onClick = {
                 onSave(r.copy(name = r.name.trim(), from = if (r.`when` == "status") r.from.filter { it != r.to } else emptyList(),
                     to = if (r.`when` == "created") null else r.to,
@@ -555,6 +552,6 @@ private fun LimitsDialog(st: StatusDef, limits: StatusLimits, statuses: List<Sta
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(l) }) { Text("Save") } },
+        confirmButton = { MainButton(onClick = { onSave(l) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

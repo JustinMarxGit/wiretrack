@@ -22,6 +22,7 @@ from .models import Device, Token, User
 
 ACCESS_TTL = timedelta(minutes=15)
 REFRESH_TTL = timedelta(days=30)
+WEB_TTL = timedelta(hours=24)  # a browser that wasn't asked to stay signed in, counted from its last use
 
 
 def now() -> datetime:
@@ -56,11 +57,12 @@ def restrictions_for(s: Session, user: User) -> list[str]:
 
 # Devices and tokens -------------------------------------------------------------------
 
-def _mint(s: Session, device: Device) -> dict:
-    access, refresh = security.new_token(), security.new_token()
+def _mint(s: Session, device: Device, keep_refresh: str | None = None) -> dict:
+    access, refresh = security.new_token(), keep_refresh or security.new_token()
     t = now()
     s.add(Token(hash=security.token_hash(access), device_id=device.id, kind="access", expires_at=t + ACCESS_TTL))
-    s.add(Token(hash=security.token_hash(refresh), device_id=device.id, kind="refresh", expires_at=t + REFRESH_TTL))
+    if keep_refresh is None:
+        s.add(Token(hash=security.token_hash(refresh), device_id=device.id, kind="refresh", expires_at=t + REFRESH_TTL))
     return {
         "access_token": access,
         "refresh_token": refresh,
@@ -108,7 +110,11 @@ def revoke_all(s: Session, user: User, reason: str, keep: Device | None = None, 
     return n
 
 
-def refresh(s: Session, refresh_token: str, ip: str, keeps_unsent: bool = False) -> dict:
+def refresh(s: Session, refresh_token: str, ip: str, keeps_unsent: bool = False,
+            web_ttl: timedelta | None = None) -> dict:
+    """web_ttl: the token came from a browser's cookie, which page scripts can't read. It stays the same and its time
+    starts again: with a new one each time, two tabs (or a page reloaded at the wrong moment) would look like a copied
+    token and sign the person out."""
     from . import oidc
     h = security.token_hash(refresh_token or "")
     tok = s.get(Token, h, with_for_update=True)
@@ -142,12 +148,16 @@ def refresh(s: Session, refresh_token: str, ip: str, keeps_unsent: bool = False)
         # A role that has started to require two-step sign-in applies to phones already signed in, too. Not to apps
         # before 0.14: they throw away work that waited for signal when it's refused, so for them it's the next sign-in
         device.restrictions = restrictions_for(s, user)
-    tok.used_at = now()
+    same = web_ttl is not None and device.platform == "web"
+    if same:
+        tok.expires_at = now() + web_ttl
+    else:
+        tok.used_at = now()
     device.last_seen_at = now()
     device.last_ip = ip
     # Expired tokens of this device are no use to anyone; keep the used refresh token for reuse detection
     s.execute(delete(Token).where(Token.device_id == device.id, Token.kind == "access", Token.expires_at < now()))
-    return _mint(s, device)
+    return _mint(s, device, keep_refresh=refresh_token if same else None)
 
 
 def _revoked(device: Device | None) -> ApiError:

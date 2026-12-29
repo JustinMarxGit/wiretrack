@@ -41,7 +41,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -49,12 +48,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -62,7 +59,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -118,7 +114,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Request
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -268,8 +263,7 @@ fun PdfScreen(app: WireTrackApp, docId: String, title: String, onBack: () -> Uni
         } catch (e: Exception) { error = "This PDF can't be shown: ${e.friendly()}" }
     }
     Scaffold(topBar = {
-        TopAppBar(title = { Text(title) },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
+        AppBar({ Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, onBack,
             actions = {
                 file?.let { f ->
                     IconButton(onClick = {
@@ -545,7 +539,7 @@ private fun GoToPage(current: Int, count: Int, onDismiss: () -> Unit, onGo: (Int
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
-        confirmButton = { TextButton(onClick = { onGo(pick.roundToInt().coerceIn(1, count)) }) { Text("Go") } },
+        confirmButton = { MainButton(onClick = { onGo(pick.roundToInt().coerceIn(1, count)) }) { Text("Go") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
@@ -584,7 +578,7 @@ private fun PageText(app: WireTrackApp, path: String, start: Int, count: Int, ti
             }
         },
         confirmButton = {
-            TextButton(enabled = text.isNotBlank(), onClick = {
+            MainButton(enabled = text.isNotBlank(), onClick = {
                 context.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("$title page $page", text))
                 copied = true

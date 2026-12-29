@@ -5,6 +5,21 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.15.0",
+        "title": "WireTrack on the desktop, and a new look on the phone",
+        "items": [
+            "Open your server's address in a browser for the whole of WireTrack: tickets, plan, sites, inventory and "
+            "time, in tables you can filter, with tickets in tabs. What was at /admin is under Settings there.",
+            "The app is redesigned to match. Tickets, Plan, Sites, Inventory and Time are at the bottom; everything "
+            "that was under More is behind your initials at the top right.",
+            "Tap the name of the list at the top for My tickets, Unassigned, Due today, Overdue, your queues and "
+            "your saved views, with how many are in each.",
+            "In a ticket, Photo, Note and Start timer are under your thumb. Everything else is under More.",
+            "A green and yellow stripe, like earth wire, shows while your timer runs.",
+            "Saved ticket views and your look are the same on the phone and the desktop.",
+        ],
+    },
+    {
         "version": "0.14.0",
         "title": "Nothing gets lost, and safer all round",
         "items": [

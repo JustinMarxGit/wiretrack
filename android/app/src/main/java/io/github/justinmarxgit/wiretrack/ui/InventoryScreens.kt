@@ -1,5 +1,11 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material.icons.outlined.ConfirmationNumber
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.combinedClickable
@@ -34,21 +40,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Tab
 import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.SettingsApplications
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
@@ -56,19 +54,12 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -117,65 +108,45 @@ object InvCache {
 
 @Composable
 fun ItemStatusPill(meta: InvMeta?, status: String) {
-    val done = status in setOf("installed", "removed", "returned")
-    val bad = status == "faulty"
-    Surface(
-        color = when {
-            bad -> MaterialTheme.colorScheme.errorContainer
-            done -> MaterialTheme.colorScheme.surfaceVariant
-            else -> MaterialTheme.colorScheme.primaryContainer
-        },
-        shape = MaterialTheme.shapes.small,
-    ) {
-        Text(meta?.statusLabel(status) ?: status, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelMedium)
-    }
+    StatusPill(if (status == "allocated") "On a ticket" else meta?.statusLabel(status) ?: status, color = when (status) {
+        "faulty" -> MaterialTheme.colorScheme.error
+        "installed", "removed", "returned" -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.primary
+    })
 }
 
 // The Inventory tab ---------------------------------------------------------------------------------
 
 private enum class Quick(val label: String, val status: String?, val low: Boolean = false) {
-    All("All", null), Stock("In stock", "in_stock"), Allocated("On tickets", "allocated"),
+    All("All items", null), Stock("In stock", "in_stock"), Allocated("On tickets", "allocated"),
     Installed("Installed", "installed"), Low("Low stock", null, true), Faulty("Faulty", "faulty"),
 }
 
-/** Extra filters behind the Filters button. */
-data class ItemFilters(
-    /** Categories (each with its subcategories); [NO_CATEGORY] for items without one */
-    val categoryIds: Set<String> = emptySet(), val stockPlaceId: String? = null, val siteId: String? = null,
-    val ticket: String = "", val tag: String? = null, val serial: Boolean? = null, val sort: String = "updated",
-    val openChecklist: Boolean = false,
-) {
-    val count get() = (if (categoryIds.isNotEmpty()) 1 else 0) + listOfNotNull(stockPlaceId, siteId, ticket.ifBlank { null }, tag, serial).size +
-        (if (sort != "updated") 1 else 0) + (if (openChecklist) 1 else 0)
+private val ITEM_SORTS = listOf("name" to "Name", "quantity" to "Most first", "installed" to "Recently installed")
 
-    fun toMap(): Map<String, String> = listOfNotNull(categoryIds.takeIf { it.isNotEmpty() }?.let { "category_id" to it.sorted().joinToString(",") },
-        stockPlaceId?.let { "stock_place_id" to it }, siteId?.let { "site_id" to it }, ticket.ifBlank { null }?.let { "ticket" to it },
-        tag?.let { "tag" to it }, serial?.let { "has_serial" to it.toString() }, ("sort" to sort).takeIf { sort != "updated" },
-        ("open_checklist" to "true").takeIf { openChecklist }).toMap()
-
-    companion object {
-        const val NO_CATEGORY = "none"
-        fun from(m: Map<String, String>) = ItemFilters(m["category_id"]?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
-            m["stock_place_id"], m["site_id"], m["ticket"] ?: "",
-            m["tag"], m["has_serial"]?.toBooleanStrictOrNull(), m["sort"] ?: "updated", m["open_checklist"] == "true")
-    }
+/** The filters as the server wants them. Saved filters from before have the same names; "quick" is one of [Quick]. */
+internal fun itemQuery(f: Map<String, String>): Map<String, String?> {
+    val quick = Quick.entries.firstOrNull { it.name == f["quick"] } ?: Quick.All
+    return mapOf("q" to f["q"], "status" to quick.status, "low" to if (quick.low) "true" else null, "category_id" to f["category_id"],
+        "stock_place_id" to f["stock_place_id"], "site_id" to f["site_id"], "ticket" to f["ticket"], "tag" to f["tag"], "has_serial" to f["has_serial"],
+        "sort" to (f["sort"] ?: "updated"), "open_checklist" to f["open_checklist"])
 }
 
 @Composable
 fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: (Sub) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var quick by rememberSaveable { mutableStateOf(Quick.All) }
     // Kept while the app runs, so switching tabs or opening an item doesn't lose the filters
-    var filters by remember { mutableStateOf(ScreenCache.get<ItemFilters>("inv-filters") ?: ItemFilters()) }
+    var filters by remember { mutableStateOf(ScreenCache.get<Map<String, String>>("inv-filters") ?: emptyMap()) }
     LaunchedEffect(filters) { ScreenCache.put("inv-filters", filters) }
+    val query = filters["q"].orEmpty()
     var showFilters by remember { mutableStateOf(false) }
-    var items by rememberCached<List<Item>>("items:$query|$quick|$filters")
+    var showLists by remember { mutableStateOf(false) }
+    var items by rememberCached<List<Item>>("items:$filters")
     var meta by remember { mutableStateOf(InvCache.meta) }
     var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     val look by app.looks.look.collectAsState()
     val saved by app.looks.filters.collectAsState()
-    var naming by remember { mutableStateOf(false) }
     // Admins: press and hold an entry to delete it without opening it
     var deleting by remember { mutableStateOf<Item?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
@@ -184,33 +155,33 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
     // At a job site: offer what's installed there (stock is in the van, so it isn't applied by itself)
     val here by app.tracker.here.collectAsState()
     var showAllAt by rememberSaveable { mutableStateOf<String?>(null) }
-    val atSite = here?.takeIf { it.id != showAllAt && filters.siteId == null && query.isBlank() }
-    val current = filters.toMap() + listOfNotNull(("quick" to quick.name).takeIf { quick != Quick.All },
-        query.ifBlank { null }?.let { "q" to it })
+    val atSite = here?.takeIf { it.id != showAllAt && "site_id" !in filters && query.isBlank() }
 
     // Fresh each time the tab opens, so a category made elsewhere can be filtered on straight away
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reload) {
         runCatching { InvCache.get(app, fresh = true) }.onSuccess { m ->
             meta = m
-            val known = m.categories.map { it.id }.toSet() + ItemFilters.NO_CATEGORY
-            if (!known.containsAll(filters.categoryIds)) filters = filters.copy(categoryIds = filters.categoryIds intersect known)
+            // A category that's gone can't be filtered on
+            val known = m.categories.map { it.id }.toSet() + "none"
+            filters["category_id"]?.split(",")?.let { ids ->
+                val left = ids.filter { it in known }
+                if (left.size != ids.size) filters = if (left.isEmpty()) filters - "category_id" else filters + ("category_id" to left.joinToString(","))
+            }
         }
     }
-    LaunchedEffect(query, quick, filters) {
+    LaunchedEffect(filters, reload) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
-        try {
-            items = app.api.items(mapOf(
-                "q" to query, "status" to quick.status, "low" to if (quick.low) "true" else null,
-                "category_id" to filters.categoryIds.sorted().joinToString(",").ifBlank { null }, "stock_place_id" to filters.stockPlaceId,
-                "site_id" to filters.siteId, "ticket" to filters.ticket, "tag" to filters.tag,
-                "has_serial" to filters.serial?.toString(), "sort" to filters.sort,
-                "open_checklist" to if (filters.openChecklist) "true" else null,
-            ))
-            error = null
-        } catch (e: Exception) { error = e.friendly() }
+        try { items = app.api.items(itemQuery(filters)); error = null } catch (e: Exception) { error = e.friendly() } finally { refreshing = false }
     }
 
-    if (showFilters) FiltersDialog(app, meta, filters, onDismiss = { showFilters = false }) { filters = it; showFilters = false }
+    val lists = Quick.entries.map { q -> ListChoice(q.label, if (q == Quick.All) emptyMap() else mapOf("quick" to q.name)) } +
+        saved.map { f -> ListChoice(f.name, f.filters - "q", group = "Saved views", onRemove = { app.looks.deleteFilter(f.name) }) }
+    val plain = filters - "q"
+    val name = lists.firstOrNull { it.filters == plain }?.name ?: "Inventory"
+    if (showLists) ListsSheet("Inventory lists", lists, plain, onDismiss = { showLists = false }) { filters = it }
+    if (showFilters) ItemFilterSheet(app, meta, plain, onDismiss = { showFilters = false }) { f ->
+        filters = if (query.isEmpty()) f else f + ("q" to query)
+    }
     deleting?.let { d ->
         AlertDialog(properties = keepOpen, onDismissRequest = { if (!deletingBusy) deleting = null },
             title = { Text("Delete ${d.name}?") },
@@ -229,179 +200,91 @@ fun InventoryTab(app: WireTrackApp, canEdit: Boolean, canDelete: Boolean, open: 
             },
             dismissButton = { TextButton(enabled = !deletingBusy, onClick = { deleting = null }) { Text("Cancel") } })
     }
-    if (naming) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(properties = keepOpen, onDismissRequest = { naming = false }, title = { Text("Save this filter") },
-            text = { OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Van stock") }, singleLine = true) },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    app.looks.saveFilter(io.github.justinmarxgit.wiretrack.data.SavedFilter(name.trim(), current)); naming = false
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } })
-    }
 
-    Scaffold(floatingActionButton = {
+    Scaffold(contentWindowInsets = WindowInsets(0), topBar = {
+        ListBar(app, query, { q -> filters = if (q.isEmpty()) filters - "q" else filters + ("q" to q) }, "Name, serial or part number", open) {
+            ListTitle(name) { showLists = true }
+        }
+    }, floatingActionButton = {
         if (canEdit) ExtendedFloatingActionButton(onClick = { open(Sub.EditItem(null)) },
-            icon = { Icon(Icons.Outlined.Add, "Add item") }, text = { Text("Add item") })
+            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add item") })
     }) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(query, { query = it }, placeholder = { Text("Search name, serial, part no.") },
-                    singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
-                    modifier = Modifier.weight(1f))
-                IconButton(onClick = { showFilters = true }) {
-                    Box {
-                        Icon(Icons.Outlined.FilterList, "Filters")
-                        if (filters.count > 0) Surface(color = MaterialTheme.colorScheme.primary, shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.align(Alignment.TopEnd)) {
-                            Text("${filters.count}", Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary)
+        PullToRefreshBox(refreshing, { refreshing = true; reload++ }, Modifier.padding(padding).fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                atSite?.let { h ->
+                    item(key = "site") {
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("You're at ${h.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { filters = mapOf("site_id" to h.id) }) { Text("Show what's here") }
+                            IconButton(onClick = { showAllAt = h.id }) { Icon(Icons.Outlined.Close, "Hide") }
                         }
                     }
                 }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Quick.entries.forEach { q -> FilterChip(selected = quick == q, onClick = { quick = q }, label = { Text(q.label) }) }
-            }
-            meta?.takeIf { it.categories.isNotEmpty() }?.let { m ->
-                CategoryChips(m, filters.categoryIds) { filters = filters.copy(categoryIds = it) }
-            }
-            // Saved filters: one tap brings back a search, quick filter and filters together
-            if (saved.isNotEmpty() || current.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                saved.forEach { f ->
-                    val on = f.filters == current
-                    FilterChip(selected = on, onClick = {
-                        if (on) { filters = ItemFilters(); quick = Quick.All; query = "" } else {
-                            filters = ItemFilters.from(f.filters)
-                            quick = Quick.entries.firstOrNull { it.name == f.filters["quick"] } ?: Quick.All
-                            query = f.filters["q"] ?: ""
-                        }
-                    }, label = { Text(f.name) }, trailingIcon = if (on) { {
-                        Icon(Icons.Outlined.Close, "Delete saved filter", Modifier.clickable { app.looks.deleteFilter(f.name) })
-                    } } else null)
+                item(key = "filters") {
+                    val n = items?.size
+                    val sort = ITEM_SORTS.firstOrNull { it.first == filters["sort"] }
+                    FilterLine((if (n == null) "" else "$n item${if (n == 1) "" else "s"}") + (sort?.let { ", by ${it.second.lowercase()}" } ?: ""),
+                        plain.size) { showFilters = true }
                 }
-                if (current.isNotEmpty() && saved.none { it.filters == current }) TextButton(onClick = { naming = true }) {
-                    Text("Save filter")
+                error?.let { item(key = "error") { Box(Modifier.padding(16.dp)) { ErrorBox(it) } } }
+                val list = items
+                if (list == null && error == null) item(key = "loading") { Box(Modifier.fillParentMaxHeight(0.6f)) { Loading() } }
+                if (list != null && list.isEmpty()) item(key = "empty") {
+                    if (filters.isEmpty()) Empty("The inventory is empty", if (canEdit) "Tap Add item to put the first part or device in." else null)
+                    else Empty("Nothing matches")
                 }
-            }
-            atSite?.let { h ->
-                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("At ${h.name}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        TextButton(onClick = { filters = filters.copy(siteId = h.id); quick = Quick.All }) { Text("Show what's here") }
-                        IconButton(onClick = { showAllAt = h.id }) { Icon(Icons.Outlined.Close, "Hide") }
-                    }
-                }
-            }
-            error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
-            val list = items
-            when {
-                list == null && error == null -> Loading()
-                list != null && list.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp),
-                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (query.isBlank() && quick == Quick.All && filters.count == 0) "The inventory is empty"
-                         else "Nothing matches", style = MaterialTheme.typography.titleMedium)
-                    if (canEdit && query.isBlank() && quick == Quick.All) Muted("Tap Add item to put the first part or device in.")
-                }
-                list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item { Muted("${list.size} ${if (list.size == 1) "entry" else "entries"}") }
-                    items(list, key = { it.id }) { i ->
-                        ItemCard(meta, i, look.photosInLists, onLongClick = if (canDelete) {
-                            { haptic.performHapticFeedback(HapticFeedbackType.LongPress); deleting = i }
-                        } else null) { open(Sub.Item(i.id)) }
-                    }
+                items(list.orEmpty(), key = { it.id }) { i ->
+                    ItemRow(meta, i, look.photosInLists, onLongClick = if (canDelete) {
+                        { haptic.performHapticFeedback(HapticFeedbackType.LongPress); deleting = i }
+                    } else null) { open(Sub.Item(i.id)) }
                 }
             }
         }
     }
 }
 
-/**
- * Category chips under the quick filters: tap several to see them together. A category with subcategories opens a
- * second row to narrow it down; a category always includes its subcategories.
- */
 @Composable
-private fun CategoryChips(meta: InvMeta, selected: Set<String>, onChange: (Set<String>) -> Unit) {
-    val children = remember(meta) { meta.categories.groupBy { it.parentId } }
-    fun below(id: String): Set<String> = children[id].orEmpty().flatMap { below(it.id) + it.id }.toSet()
-    fun total(id: String): Int = (meta.category(id)?.items ?: 0) + children[id].orEmpty().sumOf { total(it.id) }
-    fun topOf(id: String): String {
-        var cur = meta.category(id); var guard = 0
-        while (cur?.parentId != null && guard++ < 10) cur = meta.category(cur.parentId)
-        return cur?.id ?: id
-    }
-    val tops = children[null].orEmpty().sortedBy { it.name.lowercase() }
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    val open = expanded?.takeIf { meta.category(it) != null && children[it].orEmpty().isNotEmpty() }
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected.isEmpty(), { onChange(emptySet()); expanded = null }, { Text("All categories") })
-        tops.forEach { c ->
-            // On when it or anything under it is chosen
-            val family = below(c.id) + c.id
-            val on = selected.any { it in family }
-            FilterChip(on, {
-                if (on) { onChange(selected - family); if (expanded == c.id) expanded = null }
-                else { onChange(selected + c.id); expanded = c.id }
-            }, { Text("${c.name} ${total(c.id)}") },
-                trailingIcon = if (children[c.id].orEmpty().isNotEmpty()) { {
-                    Icon(if (open == c.id) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        "Subcategories", Modifier.size(18.dp).clickable { expanded = if (open == c.id) null else c.id })
-                } } else null)
-        }
-        FilterChip(ItemFilters.NO_CATEGORY in selected, {
-            onChange(if (ItemFilters.NO_CATEGORY in selected) selected - ItemFilters.NO_CATEGORY else selected + ItemFilters.NO_CATEGORY)
-        }, { Text("No category") })
-    }
-    if (open != null) {
-        val subs = below(open).mapNotNull { meta.category(it) }.sortedBy { meta.path(it.id).lowercase() }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(open in selected, { onChange(selected - below(open) + open) },
-                { Text("All ${meta.category(open)?.name}") })
-            subs.forEach { c ->
-                val on = c.id in selected
-                FilterChip(on, {
-                    // Picking a subcategory narrows the whole one down to just the subcategories picked
-                    val rest = selected - open
-                    val next = if (on) rest - c.id else rest + c.id
-                    onChange(if (next.none { it in below(open) } && topOf(c.id) == open && on) next + open else next)
-                }, { Text(meta.path(c.id).substringAfter(" › ") + " ${total(c.id)}") })
-            }
-        }
-    }
+private fun ItemFilterSheet(app: WireTrackApp, meta: InvMeta?, values: Map<String, String>, onDismiss: () -> Unit,
+                            onChange: (Map<String, String>) -> Unit) {
+    var sites by remember { mutableStateOf<List<Site>>(ScreenCache.get("sites") ?: emptyList()) }
+    LaunchedEffect(Unit) { runCatching { app.api.sites() }.onSuccess { sites = it } }
+    val fields = listOf(
+        FilterField("quick", "Status", Quick.entries.filter { it != Quick.All }.map { it.name to it.label }),
+        FilterField("category_id", "Category", meta?.categories.orEmpty().map { it.id to (meta?.path(it.id) ?: it.name) }.sortedBy { it.second.lowercase() } +
+            ("none" to "No category"), multi = true),
+        FilterField("stock_place_id", "Stock place", meta?.stockPlaces.orEmpty().map { it.id to it.name }),
+        FilterField("site_id", "Site", sites.map { it.id to it.name }),
+        FilterField("ticket", "Ticket", typed = "Ticket number, e.g. 20261129-1"),
+        FilterField("has_serial", "Serial number", listOf("true" to "Has one", "false" to "None")),
+        FilterField("tag", "Tag", meta?.tags.orEmpty().map { it to it }),
+        FilterField("open_checklist", "Checklists", listOf("true" to "Has an unfinished one")),
+        FilterField("sort", "Sort by", ITEM_SORTS, none = "Recently changed"),
+    )
+    FilterSheet(fields, values, onChange, onDismiss, onSave = if (values.isEmpty()) null else { name ->
+        app.looks.saveFilter(io.github.justinmarxgit.wiretrack.data.SavedFilter(name, values))
+    })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ItemCard(meta: InvMeta?, i: Item, photo: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically) {
+private fun ItemRow(meta: InvMeta?, i: Item, photo: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClickLabel = if (onLongClick != null) "Delete" else null, onLongClick = onLongClick)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (photo) ItemThumb(i)
-            Column(Modifier.weight(1f)) {
-                Text(i.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val bits = listOfNotNull(i.category?.let { meta?.path(it.id)?.ifBlank { null } ?: it.name },
-                    i.serial?.let { "SN $it" }, i.where.ifBlank { null })
-                if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
-                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    ItemStatusPill(meta, i.status)
-                    if (i.isLow) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.WarningAmber, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.padding(end = 2.dp))
-                        Text("Low", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(i.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val bits = listOfNotNull(i.serial?.let { "SN $it" }, i.where.ifBlank { null })
+                if (bits.isNotEmpty()) Text(bits.joinToString(", "), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ItemStatusPill(meta, i.status)
             }
-            Text(i.amount, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 12.dp))
+            Column(Modifier.padding(start = 12.dp), horizontalAlignment = Alignment.End) {
+                Text(i.amount)
+                if (i.isLow) Text("Low stock", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
         }
+        HorizontalDivider()
     }
 }
 
@@ -417,66 +300,6 @@ fun ItemThumb(i: Item, size: androidx.compose.ui.unit.Dp = 56.dp) {
             Icon(Icons.Outlined.Inventory2, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FiltersDialog(app: WireTrackApp, meta: InvMeta?, current: ItemFilters, onDismiss: () -> Unit,
-                          onApply: (ItemFilters) -> Unit) {
-    var f by remember { mutableStateOf(current) }
-    var sites by remember { mutableStateOf<List<Site>>(emptyList()) }
-    LaunchedEffect(Unit) { sites = runCatching { app.api.sites() }.getOrDefault(emptyList()) }
-    AlertDialog(properties = keepOpen, 
-        onDismissRequest = onDismiss,
-        title = { Text("Filter the inventory") },
-        text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Category", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    fun toggle(id: String) = f.copy(categoryIds = if (id in f.categoryIds) f.categoryIds - id else f.categoryIds + id)
-                    FilterChip(f.categoryIds.isEmpty(), { f = f.copy(categoryIds = emptySet()) }, { Text("Any") })
-                    meta?.categories?.sortedBy { meta.path(it.id).lowercase() }?.forEach { c ->
-                        FilterChip(c.id in f.categoryIds, { f = toggle(c.id) }, { Text(meta.path(c.id)) })
-                    }
-                    FilterChip(ItemFilters.NO_CATEGORY in f.categoryIds, { f = toggle(ItemFilters.NO_CATEGORY) }, { Text("No category") })
-                }
-                Text("Stock place", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(f.stockPlaceId == null, { f = f.copy(stockPlaceId = null) }, { Text("Any") })
-                    meta?.stockPlaces?.forEach { p -> FilterChip(f.stockPlaceId == p.id, { f = f.copy(stockPlaceId = p.id) }, { Text(p.name) }) }
-                }
-                Text("Site", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(f.siteId == null, { f = f.copy(siteId = null) }, { Text("Any") })
-                    sites.forEach { s -> FilterChip(f.siteId == s.id, { f = f.copy(siteId = s.id) }, { Text(s.name) }) }
-                }
-                Field(f.ticket, { f = f.copy(ticket = it) }, "Ticket number", supporting = "e.g. 20261129-1")
-                Text("Serial number", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(f.serial == null, { f = f.copy(serial = null) }, { Text("Any") })
-                    FilterChip(f.serial == true, { f = f.copy(serial = true) }, { Text("Has one") })
-                    FilterChip(f.serial == false, { f = f.copy(serial = false) }, { Text("None") })
-                }
-                if (!meta?.tags.isNullOrEmpty()) {
-                    Text("Tag", style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(f.tag == null, { f = f.copy(tag = null) }, { Text("Any") })
-                        meta!!.tags.forEach { t -> FilterChip(f.tag == t, { f = f.copy(tag = t) }, { Text(t) }) }
-                    }
-                }
-                FilterChip(f.openChecklist, { f = f.copy(openChecklist = !f.openChecklist) }, { Text("Has an unfinished checklist") })
-                Text("Sort by", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("updated" to "Recently changed", "name" to "Name", "quantity" to "Most first",
-                        "installed" to "Recently installed").forEach { (k, l) ->
-                        FilterChip(f.sort == k, { f = f.copy(sort = k) }, { Text(l) })
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onApply(f) }) { Text("Show") } },
-        dismissButton = { TextButton(onClick = { onApply(ItemFilters()) }) { Text("Clear all") } },
-    )
 }
 
 /** Dialog bodies scroll when they're taller than the screen. */
@@ -523,7 +346,6 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
     var pendingCamera by rememberSaveable { mutableStateOf<Uri?>(null) }
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
     var addLogin by remember { mutableStateOf(0) }
     var addDocument by remember { mutableStateOf(0) }
     var tab by rememberSaveable(id) { mutableStateOf(0) }
@@ -576,66 +398,47 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
     )
 
-    Page(i?.name ?: "Item", onBack = onBack, actions = {
-        if (canEdit && i != null) IconButton(onClick = { open(Sub.EditItem(i.id)) }) { Icon(Icons.Outlined.Edit, "Edit") }
-        if (canDelete && i != null) Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    onClick = { menu = false; deleting = true })
-            }
+    if (attach) ActSheet("Add to this item", listOfNotNull(
+        Act("Take a photo", Icons.Outlined.PhotoCamera) { tab = 1; cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } },
+        Act("From the gallery", Icons.Outlined.Image) { tab = 1; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        Act("A document (PDF or any file)", Icons.Outlined.Description) { tab = 1; addDocument++ },
+        Act("A checklist", Icons.Outlined.Checklist) { tab = 0; pickingTemplate = true },
+        if (i?.logins != null) Act("A login or password", Icons.Outlined.Key) { tab = 0; addLogin++ } else null,
+        if (i?.configs != null) Act("A configuration", Icons.Outlined.SettingsApplications) { tab = 0; addingConfig = true } else null,
+    ), onDismiss = { attach = false })
+    if (menu) ActSheet(null, listOfNotNull(
+        Act("Change the status", Icons.Outlined.Rule) { action = "status" },
+        Act("Edit the item", Icons.Outlined.Edit) { i?.let { open(Sub.EditItem(it.id)) } },
+        if (canDelete) Act("Delete the item", Icons.Outlined.Delete, danger = true) { deleting = true } else null,
+    ), onDismiss = { menu = false })
+
+    Page(i?.name ?: "Item", onBack = onBack, bottomBar = {
+        if (canEdit && i != null) ActionBar {
+            BarAction("To a ticket", Icons.Outlined.ConfirmationNumber) { action = "allocate" }
+            BarAction("Install", Icons.Outlined.Build) { action = "install" }
+            BarAction("Move", Icons.Outlined.LocalShipping) { action = "move" }
+            BarAction("Add", Icons.Outlined.Add) { attach = true }
+            BarAction("More", Icons.Outlined.MoreHoriz) { menu = true }
         }
     }) {
         ErrorBox(error)
         if (i == null) return@Page Loading()
-        // What it is and where: apart from everything below
-        HeaderCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    i.category?.let { Muted(meta?.path(it.id)?.ifBlank { null } ?: it.name) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ItemStatusPill(meta, i.status)
-                        if (i.isLow) Text("Low stock", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                Text(i.amount, style = MaterialTheme.typography.headlineMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ItemStatusPill(meta, i.status)
+                i.category?.let { Muted(meta?.path(it.id)?.ifBlank { null } ?: it.name) }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (i.where.isNotBlank()) InfoChip(Icons.Outlined.LocationOn, i.where)
-                i.ticket?.let { t -> InfoChip(Icons.Outlined.Assignment, t.number) { open(Sub.Ticket(t.id)) } }
-                i.serial?.let { InfoChip(Icons.Outlined.Tag, it) }
-                i.tags.forEach { StatusPill("#$it") }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(i.amount, style = MaterialTheme.typography.headlineSmall)
+                if (i.isLow) Text("Low stock", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
         }
-
-        if (canEdit) ActionRow {
-            ActionIcon("To a ticket", Icons.Outlined.Assignment) { action = "allocate" }
-            ActionIcon("Installed", Icons.Outlined.Build) { action = "install" }
-            ActionIcon("Move", Icons.Outlined.LocalShipping) { action = "move" }
-            ActionIcon("Status", Icons.Outlined.Rule) { action = "status" }
-            Box {
-                ActionIcon("Attach a photo or document", Icons.Outlined.AttachFile) { attach = true }
-                DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
-                    DropdownMenuItem(text = { Text("Take a photo") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
-                        onClick = { attach = false; tab = 1; cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } })
-                    DropdownMenuItem(text = { Text("From the gallery") }, leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                        onClick = { attach = false; tab = 1; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
-                    DropdownMenuItem(text = { Text("A document (PDF or any file)") }, leadingIcon = { Icon(Icons.Outlined.Description, null) },
-                        onClick = { attach = false; tab = 1; addDocument++ })
-                }
-            }
-            Box {
-                ActionIcon("Add a checklist, login or configuration", Icons.Outlined.Add) { adding = true }
-                DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
-                    DropdownMenuItem(text = { Text("A checklist") }, leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
-                        onClick = { adding = false; tab = 0; pickingTemplate = true })
-                    if (i.logins != null) DropdownMenuItem(text = { Text("A login or password") }, leadingIcon = { Icon(Icons.Outlined.Key, null) },
-                        onClick = { adding = false; tab = 0; addLogin++ })
-                    if (i.configs != null) DropdownMenuItem(text = { Text("A configuration") }, leadingIcon = { Icon(Icons.Outlined.SettingsApplications, null) },
-                        onClick = { adding = false; tab = 0; addingConfig = true })
-                }
-            }
-        } else HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Column {
+            HorizontalDivider()
+            if (i.where.isNotBlank()) FactRow("Where", i.where)
+            i.ticket?.let { t -> FactRow("Ticket", t.number, onClick = { open(Sub.Ticket(t.id)) }) }
+            if (i.tags.isNotEmpty()) FactRow("Tags", i.tags.joinToString(", "))
+        }
 
         val files = i.documents.size + i.mediaList.size
         SecondaryTabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
@@ -694,7 +497,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
                     }
                 }
                 if (details.isEmpty() && i.notes.isBlank() && i.checklists.isEmpty() && i.logins.isNullOrEmpty() && i.configs.isNullOrEmpty())
-                    Muted(if (canEdit) "Nothing more yet. Add details with the pencil, or a checklist, login or configuration with +."
+                    Muted(if (canEdit) "Nothing more yet. Fill in details under More, or add a checklist, login or configuration with Add."
                         else "Nothing more yet.")
             }
             1 -> {
@@ -708,7 +511,7 @@ fun ItemScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boole
                     MediaGrid(app, i.mediaList) { m -> open(Sub.Media(m.id, m.kind, i.name, MediaRevs.of(m.id, m.rev), itemId = i.id, group = i.mediaList)) }
                 }
                 if (files == 0) Muted(if (canEdit) "No photos or documents yet. A photo of the label or serial plate helps later; " +
-                    "add one with the paperclip." else "No photos or documents yet.")
+                    "take one with Add." else "No photos or documents yet.")
             }
             else -> i.history.forEach { h ->
                 Column(Modifier.padding(vertical = 2.dp)) {
@@ -800,7 +603,7 @@ fun ItemActionDialog(app: WireTrackApp, item: Item, action: String, presetTicket
             val ready = when (action) {
                 "allocate" -> ticket != null; "move" -> placeId != null || newPlace.isNotBlank(); "status" -> status != null; else -> true
             }
-            TextButton(enabled = ready && !busy && (!splittable || amount != null), onClick = {
+            MainButton(enabled = ready && !busy && (!splittable || amount != null), onClick = {
                 busy = true; error = null
                 scope.launch {
                     try {
@@ -876,7 +679,7 @@ fun ConfigEditor(app: WireTrackApp, itemId: String, existing: ItemConfig?, onDis
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && body.isNotBlank() && (existing != null || name.isNotBlank()), onClick = {
+            MainButton(enabled = !busy && body.isNotBlank() && (existing != null || name.isNotBlank()), onClick = {
                 busy = true; error = null
                 scope.launch {
                     try { app.api.saveTextConfig(itemId, name.trim(), body, note.trim()); clearDraft(); onSaved() }

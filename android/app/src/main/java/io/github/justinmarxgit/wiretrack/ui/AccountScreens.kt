@@ -1,6 +1,7 @@
 package io.github.justinmarxgit.wiretrack.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -10,11 +11,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
@@ -47,6 +46,21 @@ import kotlinx.serialization.json.put
 private val SHORT_TIME = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
 /** A server timestamp in the phone's own time zone (the server may send UTC or its local offset) */
+/** The same way the desktop writes it: 5 min ago, 08:30, Yesterday 16:10, Mon 21 Dec. */
+fun ago(iso: String, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String {
+    val at = runCatching { java.time.OffsetDateTime.parse(iso).atZoneSameInstant(now.zone) }.getOrNull() ?: return shortTime(iso)
+    val minutes = java.time.Duration.between(at, now).toMinutes()
+    val clock = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+    val day = at.toLocalDate()
+    return when {
+        minutes < 1 -> "Just now"
+        minutes < 60 -> "$minutes min ago"
+        day == now.toLocalDate() -> clock
+        day == now.toLocalDate().minusDays(1) -> "Yesterday $clock"
+        else -> day.format(java.time.format.DateTimeFormatter.ofPattern(if (day.year == now.year) "EEE d MMM" else "d MMM yyyy", java.util.Locale.getDefault()))
+    }
+}
+
 fun shortTime(iso: String?): String {
     if (iso == null) return "never"
     return runCatching {
@@ -67,7 +81,7 @@ fun DevicesScreen(app: WireTrackApp, onBack: () -> Unit) {
         Muted("Sign out anything you don't recognise. It has to sign in again to get back in.")
         ErrorBox(error)
         val list = devices ?: return@Page Loading()
-        list.forEach { d ->
+        Column { list.forEach { d ->
             ListItem(
                 headlineContent = { Text(d.name + if (d.current) " (this phone)" else "") },
                 supportingContent = { Text("Last used ${shortTime(d.lastSeenAt)} · ${d.lastIp} · ${d.method}") },
@@ -80,8 +94,7 @@ fun DevicesScreen(app: WireTrackApp, onBack: () -> Unit) {
                     }) { Text("Sign out") }
                 },
             )
-            HorizontalDivider()
-        }
+        } }
     }
 }
 
@@ -92,13 +105,11 @@ fun UsersScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         try { users = app.api.users() } catch (e: Exception) { error = e.friendly() }
     }
-    Page("Users", onBack = onBack, actions = {
-        IconButton(onClick = { open(Sub.NewUser) }) { Icon(Icons.Outlined.Add, "New user") }
-    }) {
+    Page("Users", onBack = onBack) {
         ErrorBox(error)
         BigButton("New user", { open(Sub.NewUser) })
         val list = users ?: return@Page Loading()
-        list.forEach { u ->
+        Column { list.forEach { u ->
             val badges = listOfNotNull(
                 u.role.name,
                 "global admin".takeIf { u.isGlobalAdmin },
@@ -112,8 +123,7 @@ fun UsersScreen(app: WireTrackApp, open: (Sub) -> Unit, onBack: () -> Unit) {
                 supportingContent = { Text("@${u.username} · " + badges.joinToString(" · ")) },
                 modifier = Modifier.clickable { open(Sub.User(u.id)) },
             )
-            HorizontalDivider()
-        }
+        } }
     }
 }
 
@@ -148,7 +158,7 @@ private fun TempPasswordDialog(username: String, password: String, onClose: () -
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
+        confirmButton = { MainButton(onClick = onClose) { Text("Done") } },
         dismissButton = { TextButton(onClick = { copy(context, "Temporary password", password) }) { Text("Copy") } },
     )
 }

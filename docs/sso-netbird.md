@@ -71,7 +71,7 @@ wiretrack password-login on
 
 ## Troubleshooting
 
-- **"Single sign-on only works from https://…"** in the web admin: open the admin page at the
+- **"Single sign-on only works from https://…"** in the browser: open WireTrack at the
   public address (`WIRETRACK_BASE_URL`). If you also use it at another address, such as a NetBird
   peer address, add it to `/etc/wiretrack/wiretrack.env`, then restart WireTrack:
 

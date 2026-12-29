@@ -19,17 +19,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -52,8 +47,7 @@ import io.github.justinmarxgit.wiretrack.data.Look
 import io.github.justinmarxgit.wiretrack.data.friendly
 import kotlinx.coroutines.launch
 
-private val TAB_NAMES = mapOf("tickets" to "Tickets", "inventory" to "Inventory", "sites" to "Sites", "plan" to "Plan", "time" to "Time",
-    "more" to "More")
+private val TAB_NAMES = mapOf("tickets" to "Tickets", "plan" to "Plan", "sites" to "Sites", "inventory" to "Inventory", "time" to "Time")
 
 /** Colours, text, size and layout for the signed-in person. Changes show straight away and follow them to every phone. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -73,7 +67,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         AlertDialog(properties = keepOpen, onDismissRequest = { importing = false }, title = { Text("Use a shared look") },
             text = { LongTextField(text, { text = it }, label = "Paste the look here", minLines = 4) },
             confirmButton = {
-                TextButton(onClick = {
+                MainButton(onClick = {
                     runCatching { app.looks.importLook(text) }
                         .onSuccess { importing = false; message = "Look applied." }
                         .onFailure { error = "That isn't a WireTrack look." ; importing = false }
@@ -97,7 +91,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         Text("Colour", style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PALETTES.forEach { (name, color) ->
-                Swatch(color, name.replaceFirstChar { it.uppercase() }.replace("Contrast", "High contrast"),
+                Swatch(color, mapOf("earth" to "Earth wire", "contrast" to "High contrast")[name] ?: name.replaceFirstChar { it.uppercase() },
                     look.palette == name) { set { copy(palette = name) } }
             }
             if (android.os.Build.VERSION.SDK_INT >= 31) {
@@ -120,7 +114,7 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         HorizontalDivider()
         Text("Text", style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("system" to "Phone's font", "atkinson" to "Atkinson (easy to read)", "lexend" to "Lexend",
+            listOf("next" to "Atkinson Next", "atkinson" to "Atkinson (older)", "system" to "Phone's font", "lexend" to "Lexend",
                 "mono" to "JetBrains Mono", "serif" to "Serif").forEach { (k, label) ->
                 FilterChip(selected = look.font == k, onClick = { set { copy(font = k) } },
                     label = { Text(label, fontFamily = fontFor(k)) })
@@ -144,10 +138,10 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         HorizontalDivider()
         Text("Bottom tabs", style = MaterialTheme.typography.titleSmall)
         Muted("Tick the tabs you use and put them in your order. The first one opens when the app starts.")
-        val order = (look.tabs + Look.DEFAULT_TABS.filter { it !in look.tabs }).distinct()
+        val order = (look.tabs.filter { it in TAB_NAMES } + Look.DEFAULT_TABS.filter { it !in look.tabs }).distinct()
         order.forEachIndexed { i, key ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = key in look.tabs, enabled = key != "more", onCheckedChange = { on ->
+                Checkbox(checked = key in look.tabs, enabled = key !in look.tabs || look.tabs.count { it in TAB_NAMES } > 1, onCheckedChange = { on ->
                     set { copy(tabs = if (on) order.filter { it in tabs || it == key } else tabs - key) }
                 })
                 Text(TAB_NAMES[key] ?: key, Modifier.weight(1f))
@@ -163,8 +157,8 @@ fun LookScreen(app: WireTrackApp, isAdmin: Boolean, onBack: () -> Unit) {
         HorizontalDivider()
         Text("Lists", style = MaterialTheme.typography.titleSmall)
         ToggleRow("Photos in inventory lists", look.photosInLists) { set { copy(photosInLists = it) } }
-        ToggleRow("Site on ticket cards", look.ticketCardSite) { set { copy(ticketCardSite = it) } }
-        ToggleRow("Who it's assigned to on ticket cards", look.ticketCardAssignee) { set { copy(ticketCardAssignee = it) } }
+        ToggleRow("Site in ticket lists", look.ticketCardSite) { set { copy(ticketCardSite = it) } }
+        ToggleRow("Who it's assigned to in ticket lists", look.ticketCardAssignee) { set { copy(ticketCardAssignee = it) } }
         ToggleRow("PDF scroll bar on the left", look.scrollbarLeft) { set { copy(scrollbarLeft = it) } }
 
         HorizontalDivider()
@@ -205,16 +199,13 @@ private fun Swatch(color: Color, label: String, selected: Boolean, onClick: () -
     }
 }
 
-/** A small ticket card and button, drawn with the look being edited. */
+/** A ticket as it looks in the list, drawn with the look being edited. */
 @Composable
 private fun Preview(look: Look) {
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("20261129-3", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text("DB board tripping", style = MaterialTheme.typography.titleMedium)
-            Muted(listOfNotNull("Smith House".takeIf { look.ticketCardSite }, "Sam".takeIf { look.ticketCardAssignee },
-                "2 photos").joinToString(" · "))
-            Button(onClick = {}) { Text("Start timer") }
-        }
+    val due = java.time.LocalDate.now().toString()
+    Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)) {
+        TicketRow(io.github.justinmarxgit.wiretrack.data.Ticket("", "20261129-3", "DB board tripping", priority = "high", dueDate = due,
+            site = io.github.justinmarxgit.wiretrack.data.Ref("", "Smith House"), assignee = io.github.justinmarxgit.wiretrack.data.Ref("", "Sam")), look) {}
+        Button(onClick = {}, modifier = Modifier.padding(16.dp)) { Text("Start timer") }
     }
 }

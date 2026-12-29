@@ -1,0 +1,2 @@
+A new look, made for one hand: Photo, Note and Start timer under your thumb, and your ticket lists one tap away with how many are in each.
+WireTrack also works on a desktop now: open your server's address in a browser. Saved views and your look are the same on both. Update the server first.

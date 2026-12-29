@@ -259,3 +259,37 @@ def test_photos_are_turned_upright_and_can_be_rotated(client, boss):
     assert client.post(f"/api/media/{m['id']}/rotate", headers=boss, json={"degrees": 45}).status_code == 400
     viewer = make_user(client, boss, "val", role="Viewer")
     assert client.post(f"/api/media/{m['id']}/rotate", headers=viewer, json={"degrees": 90}).status_code == 403
+
+
+def test_counts_match_the_lists_and_respect_who_can_see(client, boss):
+    """The numbers beside the lists are what the lists show, also for someone who may not see every ticket."""
+    from wiretrack.api.work import today
+    day = today()
+    sam = make_user(client, boss, "sam")
+    roles = client.get("/api/roles", headers=boss).json()
+    tech = next(r for r in roles if r["name"] == "Technician")
+    r = client.post("/api/roles", headers=boss, json={"name": "Own work", "description": "",
+                    "permissions": [p for p in tech["permissions"] if p != "tickets.view_all"]})
+    assert r.status_code == 201, r.text
+    own = make_user(client, boss, "own", role="Own work")
+    ids = {p["username"]: p["id"] for p in client.get("/api/people", headers=boss).json()}
+    q = client.post("/api/queues", headers=boss, json={"name": "Accounts", "members": []}).json()
+    _ticket(client, boss, "a", assignee_id=ids["sam"], due_date=str(day - timedelta(days=1)), priority="urgent")
+    b = _ticket(client, boss, "b", assignee_id=ids["sam"], due_date=str(day))
+    _ticket(client, boss, "c", priority="high")
+    _ticket(client, boss, "d", assignee_id=ids["own"])
+    _ticket(client, boss, "e", assignee_id=ids["sam"], status="done")
+    client.patch(f"/api/tickets/{b['id']}", headers=boss, json={"queue_id": q["id"]})
+    for who in (boss, sam, own):
+        n = client.get("/api/tickets/counts", headers=who).json()
+
+        def rows(query, who=who):
+            return len(client.get(f"/api/tickets?{query}", headers=who).json())
+        assert n["open"] == rows("open=true")
+        assert n["mine"] == rows("open=true&assignee=me")
+        assert n["unassigned"] == rows("open=true&assignee=none")
+        assert n["overdue"] == rows("due=overdue")
+        assert n["today"] == rows("due=today")
+        assert n["queues"].get(q["id"], 0) == rows(f"open=true&queue={q['id']}")
+    assert client.get("/api/tickets/counts", headers=own).json()["open"] == 2
+    assert [t["title"] for t in client.get("/api/tickets?priority=urgent,high&sort=priority", headers=boss).json()] == ["a", "c"]

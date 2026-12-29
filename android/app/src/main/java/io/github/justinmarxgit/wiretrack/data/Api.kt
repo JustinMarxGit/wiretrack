@@ -226,7 +226,8 @@ class Api(private val session: Session, val offline: Offline? = null) {
 
     suspend fun tickets(q: String = "", open: Boolean? = true, assignee: String = "", siteId: String? = null,
                         sort: String = "updated", due: String? = null, following: Boolean = false, tag: String? = null,
-                        sentToMe: Boolean = false, queue: String? = null): List<Ticket> {
+                        sentToMe: Boolean = false, queue: String? = null, status: String? = null,
+                        priority: String? = null): List<Ticket> {
         val params = buildList {
             if (q.isNotBlank()) add("q=" + java.net.URLEncoder.encode(q.trim(), "UTF-8"))
             if (open != null) add("open=$open")
@@ -237,6 +238,8 @@ class Api(private val session: Session, val offline: Offline? = null) {
             if (following) add("following=true")
             if (sentToMe) add("sent_to_me=true")
             if (!queue.isNullOrBlank()) add("queue=$queue")
+            if (!status.isNullOrBlank()) add("status=$status")
+            if (!priority.isNullOrBlank()) add("priority=$priority")
             if (!tag.isNullOrBlank()) add("tag=" + java.net.URLEncoder.encode(tag, "UTF-8"))
         }
         val list: List<Ticket> = try {
@@ -264,6 +267,9 @@ class Api(private val session: Session, val offline: Offline? = null) {
             }
         }
     }
+
+    /** How many tickets are in each of the lists everyone has. */
+    suspend fun ticketCounts() = get<TicketCounts>("/api/tickets/counts")
 
     private fun pendingTickets(): List<Ticket> = offline?.outbox?.value.orEmpty().filter { it.kind == "ticket" }.mapNotNull { p ->
         val b = p.body ?: return@mapNotNull null
@@ -527,10 +533,15 @@ class Api(private val session: Session, val offline: Offline? = null) {
         return waiting + list
     }
 
-    suspend fun timer() = get<TimerState>("/api/time/timer")
+    /** Whose initials are on the account button */
+    val myName = kotlinx.coroutines.flow.MutableStateFlow("")
+
+    /** The timer that's running, as last heard: every screen shows it, whichever one started or stopped it. */
+    val running = kotlinx.coroutines.flow.MutableStateFlow<TimeEntry?>(null)
+    suspend fun timer() = get<TimerState>("/api/time/timer").also { running.value = it.running }
     suspend fun startTimer(ticketId: String?, siteId: String?) = send<TimeEntry>("POST", "/api/time/timer/start",
-        buildJsonObject { ticketId?.let { put("ticket_id", it) }; siteId?.let { put("site_id", it) } })
-    suspend fun stopTimer() = send<JsonObject>("POST", "/api/time/timer/stop")
+        buildJsonObject { ticketId?.let { put("ticket_id", it) }; siteId?.let { put("site_id", it) } }).also { running.value = it }
+    suspend fun stopTimer() = send<JsonObject>("POST", "/api/time/timer/stop").also { running.value = null }
 
     /** New entries can be logged offline (they carry their own id); edits need the server. */
     suspend fun saveTimeEntry(id: String?, body: JsonObject, label: String = "Time entry"): TimeEntry {

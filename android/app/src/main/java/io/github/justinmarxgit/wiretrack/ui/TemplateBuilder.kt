@@ -15,7 +15,6 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -557,7 +556,7 @@ private fun StepDialog(step: Block.Step, earlier: List<Block.Step>, fieldKeys: L
             }
         },
         confirmButton = {
-            TextButton(enabled = s.label.isNotBlank(), onClick = {
+            MainButton(enabled = s.label.isNotBlank(), onClick = {
                 onSave(s.copy(label = s.label.trim(), options = options.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
             }) { Text("Done") }
         },
@@ -588,7 +587,7 @@ private fun RepeatDialog(r: Block.Repeat, numberSteps: List<Block.Step>, onDismi
                 if (numberSteps.isEmpty()) Muted("Tip: add a number step before it (\"How many strings?\") to repeat once per answer.")
             }
         },
-        confirmButton = { TextButton(enabled = label.isNotBlank(), onClick = { onSave(r.copy(label = label.trim(), times = times)) }) { Text("Done") } },
+        confirmButton = { MainButton(enabled = label.isNotBlank(), onClick = { onSave(r.copy(label = label.trim(), times = times)) }) { Text("Done") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -617,7 +616,7 @@ private fun ConditionDialog(title: String, initial: Cond?, steps: List<Block.Ste
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(if (root.parts.size == 1 && root.mode == "all") root.parts[0] else root) }) { Text("Done") }
+            MainButton(onClick = { onSave(if (root.parts.size == 1 && root.mode == "all") root.parts[0] else root) }) { Text("Done") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

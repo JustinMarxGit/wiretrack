@@ -67,6 +67,7 @@ class LocalAnswers(private val store: LocalStore, private val json: Json) {
             " " + it.obj("site")?.str("name").orEmpty() } ?: return null
         q["open"]?.let { open -> list = list.filter { (it["closed_at"].isNull()) == (open == "true") } }
         q["status"]?.let { s -> val keys = s.split(','); list = list.filter { it.str("status") in keys } }
+        q["priority"]?.let { s -> val keys = s.split(','); list = list.filter { it.str("priority") in keys } }
         q["site_id"]?.let { id -> list = list.filter { it.obj("site")?.str("id") == id } }
         q["tag"]?.let { tag -> list = list.filter { t -> t["tags"]?.jsonArray?.any { it.jsonPrimitive.content == tag } == true } }
         when (val a = q["assignee"]) {

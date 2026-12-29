@@ -1,5 +1,8 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -17,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,21 +28,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Directions
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -48,12 +42,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.LaunchedEffect
@@ -63,7 +54,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -91,47 +81,32 @@ fun SitesTab(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit) {
         if (query.isNotEmpty()) kotlinx.coroutines.delay(250)
         try { sites = app.api.sites(query); error = null } catch (e: Exception) { error = e.friendly() }
     }
-    Scaffold(floatingActionButton = {
+    Scaffold(contentWindowInsets = WindowInsets(0), topBar = {
+        ListBar(app, query, { query = it; if (it.isNotEmpty()) showMap = false }, "Search sites and customers", open) { Text("Sites") }
+    }, floatingActionButton = {
         // On the map, a long-press adds a site where it's needed instead
         if (canEdit && !showMap) ExtendedFloatingActionButton(onClick = { open(Sub.Site(null)) },
-            icon = { Icon(Icons.Outlined.Add, "New site") }, text = { Text("New site") })
+            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New site") })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !showMap, onClick = { showMap = false }, label = { Text("List") },
-                    leadingIcon = { Icon(Icons.Outlined.List, null) })
-                FilterChip(selected = showMap, onClick = { showMap = true }, label = { Text("Map") },
-                    leadingIcon = { Icon(Icons.Outlined.Map, null) })
-            }
+            ViewTabs(listOf("List", "Map"), if (showMap) 1 else 0) { showMap = it == 1 }
             if (showMap) {
                 val list = sites
                 if (list == null) Loading() else SitesMap(app, list, canEdit, open) { reload++ }
                 return@Column
             }
-            OutlinedTextField(query, { query = it }, placeholder = { Text("Search sites or customers") }, singleLine = true,
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
             error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
             val list = sites
             when {
                 list == null && error == null -> Loading()
-                list != null && list.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(if (query.isBlank()) "No sites yet. Add the places you work at." else "Nothing matches \"$query\"")
-                }
-                list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                list != null && list.isEmpty() -> if (query.isBlank()) Empty("No sites yet", "Add the places you work at.") else Empty("Nothing matches \"$query\"")
+                list != null -> LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
                     items(list, key = { it.id }) { s ->
-                        Card(onClick = { open(Sub.Site(s.id)) }, modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text(s.name, style = MaterialTheme.typography.titleMedium)
-                                val bits = listOfNotNull(s.customerName.ifBlank { null }, s.address.ifBlank { null },
-                                    if (s.ticketsOpen > 0) "${s.ticketsOpen} open" else null)
-                                if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
-                            }
-                        }
+                        val bits = listOfNotNull(s.customerName.ifBlank { null }, s.address.trim().replace(Regex("\\s*\n\\s*"), ", ").ifBlank { null })
+                        ListItem(headlineContent = { Text(s.name, fontWeight = FontWeight.SemiBold) },
+                            supportingContent = if (bits.isEmpty()) null else { { Text(bits.joinToString(", "), maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+                            trailingContent = if (s.ticketsOpen > 0) { { Text("${s.ticketsOpen} open") } } else null,
+                            modifier = Modifier.clickable { open(Sub.Site(s.id)) }, inset = 16.dp)
                     }
                 }
             }
@@ -229,7 +204,32 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
     }
     fun call() = context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.filter { it.isDigit() || it == '+' }}")))
 
-    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = leave,
+    fun save() {
+        busy = true; error = null; savedNote = null
+        scope.launch {
+            try {
+                val body = buildJsonObject {
+                    put("name", name.trim()); put("address", address.trim()); put("customer_name", customer.trim())
+                    put("customer_phone", phone.trim()); put("notes", notes.trim()); put("radius_m", radius.toInt())
+                    lat?.let { put("latitude", it) }; lng?.let { put("longitude", it) }
+                    if (id == null) put("id", UUID.randomUUID().toString())
+                }
+                if (id == null) { app.api.createSite(body); onBack() } else { saved = app.api.updateSite(id, body); editing = false }
+            } catch (e: Exception) { error = e.friendly() } finally { busy = false }
+        }
+    }
+
+    Page(if (id == null) "New site" else name.ifBlank { "Site" }, onBack = leave, bottomBar = {
+        when {
+            !loaded -> {}
+            editing || id == null -> if (canEdit) SaveBar(if (id == null) "Add site" else "Save site", busy, enabled = name.isNotBlank()) { save() }
+            else -> ActionBar {
+                if (lat != null || address.isNotBlank()) BarAction("Directions", Icons.Outlined.Directions) { directions() }
+                if (phone.isNotBlank()) BarAction("Call", Icons.Outlined.Phone) { call() }
+                BarAction("New ticket", Icons.Outlined.Add) { open(Sub.NewTicket(Site(id, name, address))) }
+            }
+        }
+    },
         actions = {
             if (id != null && !editing) {
                 if (canEdit) IconButton(onClick = { editing = true; savedNote = null }) { Icon(Icons.Outlined.Edit, "Edit") }
@@ -246,30 +246,23 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
         if (!loaded) return@Page Loading()
         savedNote?.let { NoteBox(it) }
         if (!editing && id != null) {
-            HeaderCard {
-                Text(name, style = MaterialTheme.typography.headlineSmall)
-                if (address.isNotBlank()) Text(address)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (customer.isNotBlank()) InfoChip(Icons.Outlined.PersonOutline, customer)
-                    if (phone.isNotBlank()) InfoChip(Icons.Outlined.Phone, phone) { call() }
-                    if (lat == null) InfoChip(Icons.Outlined.LocationOff, "No location yet", onClick = if (canEdit) { { editing = true } } else null)
-                }
-                if (notes.isNotBlank()) Text(notes, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column {
+                HorizontalDivider()
+                if (address.isNotBlank()) FactRow("Address", address, onClick = { directions() })
+                if (customer.isNotBlank()) FactRow("Customer", customer)
+                if (phone.isNotBlank()) FactRow("Phone", phone, onClick = { call() })
+                if (lat == null) FactRow("Location", "Not set yet", muted = true, onClick = if (canEdit) { { editing = true } } else null)
             }
-            ActionRow {
-                if (lat != null || address.isNotBlank()) ActionIcon("Directions", Icons.Outlined.Directions) { directions() }
-                if (phone.isNotBlank()) ActionIcon("Call ${customer.ifBlank { "the customer" }}", Icons.Outlined.Phone) { call() }
-                ActionIcon("New ticket here", Icons.Outlined.Add) { open(Sub.NewTicket(Site(id, name, address))) }
-            }
+            if (notes.isNotBlank()) Text(notes)
             val (openOnes, closedOnes) = tickets.partition { it.closedAt == null }
             Text("Tickets here" + if (tickets.isNotEmpty()) " (${openOnes.size} open)" else "", style = MaterialTheme.typography.titleSmall)
             if (tickets.isEmpty()) Muted("No tickets at this site yet.")
-            (openOnes + closedOnes).forEach { t ->
+            Column { (openOnes + closedOnes).forEach { t ->
                 ListItem(headlineContent = { Text(t.title) },
                     supportingContent = { Text(t.number) },
                     trailingContent = { StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status)) },
                     modifier = Modifier.clickable { open(Sub.Ticket(t.id)) })
-            }
+            } }
             return@Page
         }
         Field(name, { name = it }, "Site name")
@@ -308,22 +301,6 @@ fun SiteScreen(app: WireTrackApp, id: String?, canEdit: Boolean, canDelete: Bool
             Text("On-site distance: ${radius.toInt()} m")
             Slider(value = radius, onValueChange = { radius = (it / 10).toInt() * 10f }, valueRange = 30f..1000f)
         }
-
-        if (canEdit) BigButton(if (id == null) "Add site" else "Save site", {
-            busy = true; error = null; savedNote = null
-            scope.launch {
-                try {
-                    val body = buildJsonObject {
-                        put("name", name.trim()); put("address", address.trim()); put("customer_name", customer.trim())
-                        put("customer_phone", phone.trim()); put("notes", notes.trim()); put("radius_m", radius.toInt())
-                        lat?.let { put("latitude", it) }; lng?.let { put("longitude", it) }
-                        if (id == null) put("id", UUID.randomUUID().toString())
-                    }
-                    if (id == null) { app.api.createSite(body); onBack() } else { saved = app.api.updateSite(id, body); editing = false }
-                } catch (e: Exception) { error = e.friendly() } finally { busy = false }
-            }
-        }, busy = busy, enabled = name.isNotBlank())
-
     }
     if (deleting && id != null) DeleteSiteDialog(app, id, name, onDismiss = { deleting = false }, onDeleted = onBack)
 }

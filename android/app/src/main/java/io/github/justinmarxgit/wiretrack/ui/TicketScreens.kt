@@ -1,15 +1,23 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.automirrored.outlined.EventNote
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MergeType
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material3.SecondaryScrollableTabRow
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,18 +30,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.foundation.verticalScroll
@@ -43,49 +46,26 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Notes
-import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.KeyboardDoubleArrowUp
 import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material.icons.outlined.MoveToInbox
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TooltipAnchorPosition
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Stable
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,8 +81,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -120,12 +98,9 @@ import io.github.justinmarxgit.wiretrack.data.Site
 import io.github.justinmarxgit.wiretrack.data.StatusDef
 import io.github.justinmarxgit.wiretrack.data.Ticket
 import io.github.justinmarxgit.wiretrack.data.friendly
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okhttp3.Request
 import java.io.File
 
 /** Statuses and priorities from the server; refreshed when the app opens, on refresh, and after an admin changes them. */
@@ -139,297 +114,7 @@ object MetaCache {
 @Composable
 fun priorityColor(priority: String): Color = when (priority) {
     "urgent" -> MaterialTheme.colorScheme.error
-    // The app's amber can't be read on a light background
-    "high" -> if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFE8A10F) else Color(0xFF8A5A00)
-    "low" -> MaterialTheme.colorScheme.outline
-    else -> MaterialTheme.colorScheme.secondary
-}
-
-@Composable
-fun StatusPill(text: String, closed: Boolean = false, color: Color? = null) {
-    // The status's own colour (admins pick it), as a soft background with readable text
-    val base = color ?: if (closed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    Surface(color = base.copy(alpha = if (dark) 0.35f else 0.18f), shape = MaterialTheme.shapes.small) {
-        Text(text, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelMedium,
-            color = if (dark) lerp(base, Color.White, 0.6f) else lerp(base, Color.Black, 0.35f))
-    }
-}
-
-// The Tickets tab -------------------------------------------------------------------------------
-
-private enum class Filter(val label: String) {
-    Open("Open"), Mine("Mine"), Queues("My queues"), SentToMe("Sent to me"), Following("Following"), Overdue("Overdue"),
-    Today("Due today"),
-    Closed("Closed"), All("All")
-}
-
-private val SORTS = listOf("updated" to "Recently changed", "due" to "Due date", "priority" to "Priority",
-    "created" to "Newest", "number" to "Ticket number")
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-fun TicketsTab(app: WireTrackApp, canCreate: Boolean, open: (Sub) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(Filter.Open) }
-    var sort by rememberSaveable { mutableStateOf("updated") }
-    var tag by rememberSaveable { mutableStateOf<String?>(null) }
-    var queuePick by rememberSaveable { mutableStateOf<String?>(null) }  // one of my queues, or all of them
-    var queueMenu by remember { mutableStateOf(false) }
-    var tickets by rememberCached<List<Ticket>>("tickets:$filter|$query|$sort|$tag|$queuePick")
-    var error by remember { mutableStateOf<String?>(null) }
-    var reload by remember { mutableStateOf(0) }
-    var sortMenu by remember { mutableStateOf(false) }
-    var tagMenu by remember { mutableStateOf(false) }
-    var tags by remember { mutableStateOf<List<String>>(emptyList()) }
-    val selected = remember { androidx.compose.runtime.mutableStateListOf<String>() }
-    val look by app.looks.look.collectAsState()
-    val unread by app.alerts.unread.collectAsState()
-    // At a job site: its tickets first, until "Show all" (which lasts until the next site)
-    val here by app.tracker.here.collectAsState()
-    var showAllAt by rememberSaveable { mutableStateOf<String?>(null) }
-    val atSite = here?.takeIf { it.id != showAllAt }
-    val sent by app.offline.sent.collectAsState()
-
-    LaunchedEffect(query, filter, reload, atSite?.id, sent, sort, tag, queuePick) {
-        if (query.isNotEmpty()) kotlinx.coroutines.delay(250) // wait for typing to pause
-        try {
-            if (reload > 0) MetaCache.refresh(app) else MetaCache.get(app)
-            val site = atSite?.id
-            tickets = when (filter) {
-                Filter.Open -> app.api.tickets(query, open = true, siteId = site, sort = sort, tag = tag)
-                Filter.Mine -> app.api.tickets(query, open = true, assignee = "me", siteId = site, sort = sort, tag = tag)
-                Filter.Queues -> app.api.tickets(query, open = null, queue = queuePick ?: "mine", siteId = site, sort = sort, tag = tag)
-                Filter.SentToMe -> app.api.tickets(query, open = true, sentToMe = true, siteId = site, sort = sort, tag = tag)
-                Filter.Following -> app.api.tickets(query, open = true, following = true, siteId = site, sort = sort, tag = tag)
-                Filter.Overdue -> app.api.tickets(query, open = null, due = "overdue", siteId = site, sort = sort, tag = tag)
-                Filter.Today -> app.api.tickets(query, open = null, due = "today", siteId = site, sort = sort, tag = tag)
-                Filter.Closed -> app.api.tickets(query, open = false, siteId = site, sort = sort, tag = tag)
-                Filter.All -> app.api.tickets(query, open = null, siteId = site, sort = sort, tag = tag)
-            }
-            error = null
-        } catch (e: Exception) {
-            error = e.friendly()
-        }
-        tags = runCatching { app.api.ticketTags() }.getOrDefault(tags)
-    }
-
-    // Another list: what was selected may not be in it, and would be changed without being seen
-    LaunchedEffect(query, filter, atSite?.id, tag, queuePick) { selected.clear() }
-    var bulkStatus by remember { mutableStateOf(false) }
-    var bulkSend by remember { mutableStateOf(false) }
-    var bulkPriority by remember { mutableStateOf(false) }
-    var bulkTag by remember { mutableStateOf(false) }
-    var merging by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    fun bulk(body: kotlinx.serialization.json.JsonObject) {
-        scope.launch {
-            try {
-                val r = app.api.bulk(kotlinx.serialization.json.JsonObject(body + ("ids" to
-                    kotlinx.serialization.json.JsonArray(selected.map { kotlinx.serialization.json.JsonPrimitive(it) }))))
-                error = if (r.changed < selected.size) "${selected.size - r.changed} of them couldn't be changed." else null
-                selected.clear(); reload++
-            } catch (e: Exception) { error = e.friendly() }
-        }
-    }
-    if (bulkSend) SendDialog(app, selected.toList(), "Send ${selected.size} tickets to…", onDismiss = { bulkSend = false }) {
-        bulkSend = false; selected.clear(); reload++
-    }
-    if (bulkStatus) ChoiceDialog("Status for ${selected.size} tickets", MetaCache.meta?.statuses?.map { it.key to it.label }
-        ?: emptyList(), onDismiss = { bulkStatus = false }) { k -> bulkStatus = false; bulk(buildJsonObject { put("status", k) }) }
-    if (bulkPriority) ChoiceDialog("Priority for ${selected.size} tickets", listOf("low" to "Low", "normal" to "Normal",
-        "high" to "High", "urgent" to "Urgent"), onDismiss = { bulkPriority = false }) { k ->
-        bulkPriority = false; bulk(buildJsonObject { put("priority", k) })
-    }
-    if (bulkTag) {
-        var text by remember { mutableStateOf("") }
-        AlertDialog(properties = keepOpen, onDismissRequest = { bulkTag = false }, title = { Text("Add a tag to ${selected.size} tickets") },
-            text = { Field(text, { text = it }, "Tag") },
-            confirmButton = { TextButton(enabled = text.isNotBlank(), onClick = {
-                bulkTag = false
-                bulk(buildJsonObject { put("add_tags", kotlinx.serialization.json.JsonArray(listOf(
-                    kotlinx.serialization.json.JsonPrimitive(text.trim().trimStart('#'))))) })
-            }) { Text("Add") } },
-            dismissButton = { TextButton(onClick = { bulkTag = false }) { Text("Cancel") } })
-    }
-    if (merging) {
-        var title by remember { mutableStateOf(tickets?.firstOrNull { it.id in selected }?.title ?: "") }
-        AlertDialog(properties = keepOpen, onDismissRequest = { merging = false }, title = { Text("Merge ${selected.size} tickets") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("A new ticket is made at their site. These tickets close and are listed in it, unchanged.")
-                    Field(title, { title = it }, "Title of the new ticket")
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                merging = false
-                scope.launch {
-                    try { val t = app.api.merge(selected.toList(), title.trim()); selected.clear(); reload++; open(Sub.Ticket(t.id)) }
-                    catch (e: Exception) { error = e.friendly() }
-                }
-            }) { Text("Merge") } },
-            dismissButton = { TextButton(onClick = { merging = false }) { Text("Cancel") } })
-    }
-    androidx.activity.compose.BackHandler(enabled = selected.isNotEmpty()) { selected.clear() }
-
-    Scaffold(
-        floatingActionButton = {
-            if (canCreate && selected.isEmpty()) ExtendedFloatingActionButton(
-                onClick = { open(Sub.NewTicket(null)) },
-                icon = { Icon(Icons.Outlined.Add, "New ticket") },
-                text = { Text("New ticket") },
-            )
-        },
-        bottomBar = {
-            if (selected.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${selected.size} selected", Modifier.weight(1f).padding(start = 8.dp),
-                            style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = { selected.clear() }) { Text("Done") }
-                    }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        androidx.compose.material3.AssistChip({ bulkStatus = true }, { Text("Status") })
-                        androidx.compose.material3.AssistChip({ bulkSend = true }, { Text("Send to…") })
-                        androidx.compose.material3.AssistChip({ bulkPriority = true }, { Text("Priority") })
-                        androidx.compose.material3.AssistChip({ bulkTag = true }, { Text("Tag") })
-                        val chosen = tickets.orEmpty().filter { it.id in selected }
-                        val oneSite = chosen.size > 1 && chosen.all { it.site != null && it.site.id == chosen[0].site?.id }
-                        if (oneSite) androidx.compose.material3.AssistChip({ merging = true }, { Text("Merge into new ticket") })
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it },
-                    placeholder = { Text("Search number, title, site") },
-                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { open(Sub.Inbox) }) {
-                    androidx.compose.material3.BadgedBox(badge = {
-                        if (unread > 0) androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else "$unread") }
-                    }) { Icon(Icons.Outlined.NotificationsNone, "Inbox") }
-                }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val myQueues = MetaCache.meta?.queues.orEmpty().filter { it.mine }
-                Filter.entries.filter { it != Filter.Queues || myQueues.isNotEmpty() }.forEach { f ->
-                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
-                }
-            }
-            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    TextButton(onClick = { sortMenu = true }) { Text("Sort: " + (SORTS.firstOrNull { it.first == sort }?.second ?: sort)) }
-                    DropdownMenu(sortMenu, { sortMenu = false }) {
-                        SORTS.forEach { (k, l) -> DropdownMenuItem(text = { Text(l) }, onClick = { sort = k; sortMenu = false }) }
-                    }
-                }
-                val myQueues = MetaCache.meta?.queues.orEmpty().filter { it.mine }
-                if (filter == Filter.Queues && myQueues.size > 1) Box {
-                    TextButton(onClick = { queueMenu = true }) {
-                        Text(myQueues.firstOrNull { it.id == queuePick }?.name ?: "All my queues")
-                    }
-                    DropdownMenu(queueMenu, { queueMenu = false }) {
-                        DropdownMenuItem(text = { Text("All my queues") }, onClick = { queuePick = null; queueMenu = false })
-                        myQueues.forEach { q -> DropdownMenuItem(text = { Text(q.name) }, leadingIcon = { QueueDot(q.color) },
-                            onClick = { queuePick = q.id; queueMenu = false }) }
-                    }
-                }
-                if (tags.isNotEmpty() || tag != null) Box {
-                    TextButton(onClick = { tagMenu = true }) { Text(tag?.let { "#$it" } ?: "All tags") }
-                    DropdownMenu(tagMenu, { tagMenu = false }) {
-                        DropdownMenuItem(text = { Text("All tags") }, onClick = { tag = null; tagMenu = false })
-                        tags.forEach { x -> DropdownMenuItem(text = { Text("#$x") }, onClick = { tag = x; tagMenu = false }) }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "Refresh") }
-            }
-            atSite?.let { h ->
-                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("At ${h.name}: showing ${tickets?.size ?: 0} ticket${if (tickets?.size == 1) "" else "s"}",
-                            Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        TextButton(onClick = { showAllAt = h.id }) { Text("Show all") }
-                    }
-                }
-            }
-            error?.let { Box(Modifier.padding(16.dp)) { ErrorBox(it) } }
-            val list = tickets
-            when {
-                list == null && error == null -> Loading()
-                list != null && list.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp),
-                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (query.isBlank()) "No tickets here" else "Nothing matches \"$query\"",
-                        style = MaterialTheme.typography.titleMedium)
-                    if (canCreate && query.isBlank() && filter == Filter.Open) Muted("Tap New ticket to start one.")
-                }
-                list != null -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(list, key = { it.id }) { t ->
-                        TicketCard(t, look, selected = t.id in selected, onLongClick = {
-                            if (t.id in selected) selected.remove(t.id) else selected.add(t.id)
-                        }) {
-                            if (selected.isNotEmpty()) { if (t.id in selected) selected.remove(t.id) else selected.add(t.id) }
-                            else open(Sub.Ticket(t.id))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChoiceDialog(title: String, options: List<Pair<String, String>>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(title) },
-        text = { Column { options.forEach { (k, l) -> ListItem(headlineContent = { Text(l) }, modifier = Modifier.clickable { onPick(k) }) } } },
-        confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
-}
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun TicketCard(t: Ticket, look: io.github.justinmarxgit.wiretrack.data.Look, selected: Boolean = false,
-                       onLongClick: () -> Unit = {}, onClick: () -> Unit) {
-    Surface(color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
-        Row(Modifier.padding(14.dp)) {
-            Box(Modifier.width(4.dp).height(56.dp).padding(end = 0.dp)) {
-                Surface(color = priorityColor(t.priority), shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxSize()) {}
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(t.number, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
-                    Spacer(Modifier.weight(1f))
-                    // Priority is shown here, in the list, rather than inside the ticket
-                    if (t.priority == "high" || t.priority == "urgent")
-                        Icon(Icons.Outlined.KeyboardDoubleArrowUp, null, Modifier.size(16.dp), tint = priorityColor(t.priority))
-                    Text(t.priority.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelMedium,
-                        color = priorityColor(t.priority), fontWeight = if (t.priority == "urgent") FontWeight.Bold else null)
-                }
-                Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val bits = listOfNotNull(t.site?.name?.takeIf { look.ticketCardSite },
-                    t.assignee?.name?.takeIf { look.ticketCardAssignee }, if (t.media > 0) "${t.media} photo/video" else null,
-                    if (t.notes > 0) "${t.notes} note${if (t.notes == 1) "" else "s"}" else null,
-                    t.absorbedInto?.let { "absorbed into ${it.number}" }, t.queue?.let { "in ${it.name}" })
-                if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
-                TicketBadges(t)
-            }
-        }
-    }
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 // New ticket --------------------------------------------------------------------------------------
@@ -455,7 +140,30 @@ fun NewTicketScreen(app: WireTrackApp, presetSite: Site?, onCreated: (String) ->
 
     if (picking) SitePicker(app, onPick = { site = it; picking = false }, onDismiss = { picking = false })
 
-    Page("New ticket", onBack = onBack) {
+    fun create() {
+        busy = true; error = null
+        scope.launch {
+            try {
+                val t = app.api.createTicket(buildJsonObject {
+                    put("id", java.util.UUID.randomUUID().toString())
+                    put("title", title.trim()); put("description", description.trim()); put("priority", priority)
+                    site?.let { put("site_id", it.id) }
+                    if (assignToMe && myId != null) put("assignee_id", myId)
+                    dueDate?.let { put("due_date", it.toString()) }
+                    if (dueDate != null) dueTime?.let { put("due_time", it.toString()) }
+                    if (tags.isNotEmpty()) put("tags", kotlinx.serialization.json.JsonArray(tags.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                })
+                Drafts.clear("ticket:new:title", "ticket:new:description")
+                onCreated(t.id)
+            } catch (e: Exception) {
+                error = e.friendly()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Page("New ticket", onBack = onBack, bottomBar = { SaveBar("Create ticket", busy, enabled = title.isNotBlank()) { create() } }) {
         if (templates.isNotEmpty()) {
             Text("Start from a template", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -469,13 +177,7 @@ fun NewTicketScreen(app: WireTrackApp, presetSite: Site?, onCreated: (String) ->
         DraftHint(restored) { title = ""; description = ""; Drafts.clear("ticket:new:title", "ticket:new:description") }
         Field(title, { title = it; error = null }, "Title", supporting = "Short, e.g. \"DB board tripping\"")
         LongTextField(description, { description = it }, label = "Description")
-        Text("Site", style = MaterialTheme.typography.titleSmall)
-        ListItem(
-            headlineContent = { Text(site?.name ?: "No site") },
-            supportingContent = { Text(site?.address?.ifBlank { null } ?: "Tap to choose or add a site") },
-            leadingContent = { Icon(Icons.Outlined.LocationOn, null) },
-            modifier = Modifier.clickable { picking = true },
-        )
+        FactRow("Site", site?.name ?: "Choose or add one", Icons.Outlined.LocationOn, muted = site == null) { picking = true }
         Text("Priority", style = MaterialTheme.typography.titleSmall)
         PriorityPicker(priority) { priority = it }
         if (myId != null) {
@@ -486,28 +188,6 @@ fun NewTicketScreen(app: WireTrackApp, presetSite: Site?, onCreated: (String) ->
         Text("Tags (optional)", style = MaterialTheme.typography.titleSmall)
         TagsField(app, tags) { tags = it }
         ErrorBox(error)
-        BigButton("Create ticket", {
-            busy = true; error = null
-            scope.launch {
-                try {
-                    val t = app.api.createTicket(buildJsonObject {
-                        put("id", java.util.UUID.randomUUID().toString())
-                        put("title", title.trim()); put("description", description.trim()); put("priority", priority)
-                        site?.let { put("site_id", it.id) }
-                        if (assignToMe && myId != null) put("assignee_id", myId)
-                        dueDate?.let { put("due_date", it.toString()) }
-                        if (dueDate != null) dueTime?.let { put("due_time", it.toString()) }
-                        if (tags.isNotEmpty()) put("tags", kotlinx.serialization.json.JsonArray(tags.map { kotlinx.serialization.json.JsonPrimitive(it) }))
-                    })
-                    Drafts.clear("ticket:new:title", "ticket:new:description")
-                    onCreated(t.id)
-                } catch (e: Exception) {
-                    error = e.friendly()
-                } finally {
-                    busy = false
-                }
-            }
-        }, busy = busy, enabled = title.isNotBlank())
     }
 }
 
@@ -564,7 +244,7 @@ fun SitePicker(app: WireTrackApp, onPick: (Site?) -> Unit, onDismiss: () -> Unit
             }
         },
         confirmButton = {
-            if (adding) TextButton(enabled = newName.isNotBlank(), onClick = {
+            if (adding) MainButton(enabled = newName.isNotBlank(), onClick = {
                 scope.launch {
                     try {
                         onPick(app.api.createSite(buildJsonObject {
@@ -611,7 +291,7 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
     var statusMenu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
-    var tab by rememberSaveable(id) { mutableStateOf(0) }
+    var tab by rememberSaveable(id) { mutableStateOf("activity") }
     var queueing by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf<StatusDef?>(null) }  // a status that asks for something first
     val uploads by app.uploads.items.collectAsState()
@@ -668,168 +348,145 @@ fun TicketScreen(app: WireTrackApp, id: String, canEdit: Boolean, canDelete: Boo
         }
     }
 
-    Page(t?.number ?: "Ticket", onBack = onBack, actions = {
-        if (t != null) {
-            // The status lives up here: tap it to change
-            Box {
-                Surface(onClick = { if (canEdit) statusMenu = true }, enabled = canEdit, color = Color.Transparent,
-                    shape = MaterialTheme.shapes.small) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
-                        if (canEdit) Icon(Icons.Outlined.ArrowDropDown, "Change status")
-                    }
+    val time = t?.let { rememberTicketTime(app, it) }
+    val parts = t?.let { rememberTicketParts(app, it) }
+    val runningHere = runningTimer()?.ticketId == id
+
+    if (statusMenu && t != null) Sheet("Status", { statusMenu = false }) {
+        MetaCache.meta?.statuses.orEmpty().forEach { st ->
+            // The team's workflow may not allow every status from here, or for everyone
+            val blocked = statusBlocked(t, st, myRoleId)
+            PickRow({
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    StatusPill(st.label, closed = st.closed, color = statusColor(st.key))
+                    blocked?.let { Muted(it) }
                 }
-                DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
-                    (MetaCache.meta?.statuses ?: emptyList<StatusDef>()).forEach { st ->
-                        // The team's workflow may not allow every status from here, or for everyone
-                        val blocked = statusBlocked(t, st, myRoleId)
-                        DropdownMenuItem(text = {
-                                Column {
-                                    StatusPill(st.label, closed = st.closed, color = statusColor(st.key))
-                                    blocked?.let { Text(it, style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                }
-                            },
-                            enabled = blocked == null,
-                            trailingIcon = if (t.status == st.key) { { Icon(Icons.Outlined.Check, "Current") } } else null,
-                            onClick = {
-                                statusMenu = false
-                                if (st.key != t.status) {
-                                    if (statusNeeds(st).isNotEmpty()) moving = st
-                                    else change(buildJsonObject { put("status", st.key) })
-                                }
-                            })
-                    }
+            }, chosen = t.status == st.key, enabled = blocked == null) {
+                statusMenu = false
+                if (st.key != t.status) {
+                    if (statusNeeds(st).isNotEmpty()) moving = st else change(buildJsonObject { put("status", st.key) })
                 }
             }
-            IconButton(onClick = {
-                scope.launch { try { app.api.follow(id, !t.following); reload++ } catch (e: Exception) { error = e.friendly() } }
-            }) {
-                Icon(if (t.following) Icons.Filled.Notifications else Icons.Outlined.NotificationsNone,
-                    if (t.following) "Stop following" else "Follow")
+        }
+    }
+    if (attach) ActSheet("Add to the ticket", listOf(
+        Act("Take a photo", Icons.Outlined.PhotoCamera) { cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } },
+        Act("Record a video", Icons.Outlined.Videocam) { cameraUri(context, "mp4").also { pendingCamera = it; takeVideo.launch(it) } },
+        Act("From the gallery", Icons.Outlined.Image) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+    ), onDismiss = { attach = false })
+    if (menu && t != null) ActSheet(null, buildList {
+        if (canEdit) {
+            if (time?.allowed == true) add(Act("Log time", Icons.Outlined.MoreTime) { time.adding = true })
+            if (parts?.list != null) add(Act("Add a part", Icons.Outlined.AddBox) { parts.picking = true })
+            add(Act("Send to someone", Icons.AutoMirrored.Outlined.Send) { sending = true })
+            add(Act("Edit the ticket", Icons.Outlined.Edit) { editing = true })
+        }
+        add(Act("Add to my plan", Icons.AutoMirrored.Outlined.EventNote) { planning = true })
+        add(Act(if (t.following) "Stop following" else "Follow", if (t.following) Icons.Filled.Notifications else Icons.Outlined.NotificationsNone) {
+            scope.launch { try { app.api.follow(id, !t.following); reload++ } catch (e: Exception) { error = e.friendly() } }
+        })
+        add(Act("Summary", Icons.Outlined.Checklist) { summary = true })
+        add(Act("Job report (PDF)", Icons.Outlined.Description) { open(Sub.JobCard(t.id, t.number)) })
+        if (canEdit) {
+            if (t.queue == null && !MetaCache.meta?.queues.isNullOrEmpty()) add(Act("Put in a queue", Icons.Outlined.MoveToInbox) { queueing = true })
+            add(Act("Link a ticket", Icons.Outlined.Link) { linking = true })
+            if (t.absorbedInto == null) {
+                add(Act("Absorb tickets", Icons.Outlined.MergeType) { absorbing = true })
+                add(Act("Merge into another ticket", Icons.Outlined.MergeType) { mergingInto = true })
             }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (canEdit) {
-                        DropdownMenuItem(text = { Text("Send to…") }, onClick = { menu = false; sending = true })
-                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; editing = true })
-                        if (t.absorbedInto == null) DropdownMenuItem(text = { Text("Absorb tickets…") },
-                            onClick = { menu = false; absorbing = true })
-                        if (t.absorbedInto == null) DropdownMenuItem(text = { Text("Merge into another ticket…") },
-                            onClick = { menu = false; mergingInto = true })
-                        DropdownMenuItem(text = { Text("Link a ticket…") }, onClick = { menu = false; linking = true })
-                        if (t.queue == null && !MetaCache.meta?.queues.isNullOrEmpty())
-                            DropdownMenuItem(text = { Text("Put in a queue…") }, onClick = { menu = false; queueing = true })
-                    }
-                    DropdownMenuItem(text = { Text("Summary") }, onClick = { menu = false; summary = true })
-                    DropdownMenuItem(text = { Text("Add to my plan") }, onClick = { menu = false; planning = true })
-                    DropdownMenuItem(text = { Text("Job report (PDF)") }, onClick = { menu = false; open(Sub.JobCard(t.id, t.number)) })
-                    DropdownMenuItem(text = { Text("Ticket info") }, onClick = { menu = false; info = true })
-                    if (canDelete) DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        onClick = { menu = false; deleting = true })
+        }
+        add(Act("Ticket info", Icons.Outlined.Info) { info = true })
+        if (canDelete) add(Act("Delete the ticket", Icons.Outlined.Delete, danger = true) { deleting = true })
+    }, onDismiss = { menu = false })
+
+    Page(t?.number ?: "Ticket", onBack = onBack, bottomBar = {
+        // The things done most on site, by the thumb
+        if (t != null) ActionBar {
+            if (canEdit) {
+                BarAction("Photo", Icons.Outlined.PhotoCamera) { attach = true }
+                BarAction("Note", Icons.Outlined.EditNote) { addingNote = true }
+                if (time?.allowed == true) {
+                    if (runningHere) BarAction("Stop", Icons.Outlined.Stop, MaterialTheme.colorScheme.error) { time.toggleTimer() }
+                    else BarAction("Start timer", Icons.Outlined.PlayArrow) { time.toggleTimer() }
                 }
             }
+            BarAction("More", Icons.Outlined.MoreHoriz) { menu = true }
         }
     }) {
         ErrorBox(error)
-        if (t == null) return@Page Loading()
-        val time = rememberTicketTime(app, t)
-        val parts = rememberTicketParts(app, t)
+        if (t == null || time == null || parts == null) return@Page Loading()
         TicketTimeDialogs(time)
-        TicketPartsDialogs(app, t, parts, canEdit, open)
+        TicketPartsDialogs(app, t, parts)
 
-        // What the job is: title, description and where, apart from everything that happened
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(t.title, style = MaterialTheme.typography.headlineSmall)
-                if (t.description.isNotBlank()) Text(t.description)
-                TicketBadges(t)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    t.queue?.let { q ->
-                        InfoChip(Icons.Outlined.MoveToInbox, "In ${q.name}", tint = hexColor(q.color),
-                            onClick = if (canEdit) { { queueing = true } } else null)
-                    }
-                    t.site?.let { s -> InfoChip(Icons.Outlined.LocationOn, s.name) { open(Sub.Site(s.id)) } }
-                    InfoChip(Icons.Outlined.PersonOutline, t.assignee?.name ?: "Not assigned",
-                        onClick = if (canEdit) { { sending = true } } else null)
-                    if (time.allowed && time.entries.orEmpty().isNotEmpty())
-                        InfoChip(Icons.Outlined.Timer, duration(time.minutes)) { time.showing = true }
-                    if (parts.list.orEmpty().isNotEmpty())
-                        InfoChip(Icons.Outlined.Inventory2, "${parts.list!!.size} part${if (parts.list!!.size == 1) "" else "s"}") {
-                            parts.showing = true
-                        }
-                }
+        Text(t.title, style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.clip(MaterialTheme.shapes.medium).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                .clickable(enabled = canEdit, onClickLabel = "Change status") { statusMenu = true }.heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                StatusPill(MetaCache.label(t.status), closed = t.closedAt != null, color = statusColor(t.status))
+                if (canEdit) Icon(Icons.Outlined.ArrowDropDown, null)
             }
+            PriorityMark(t.priority, words = true)
+            dueText(t)?.let { Text(if (t.overdue) it.replaceFirst("Due", "Was due") else it, style = MaterialTheme.typography.bodyMedium,
+                color = if (t.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        if (t.description.isNotBlank()) LongText(t.description)
+        Column {
+            HorizontalDivider()
+            FactRow("Site", t.site?.name ?: "No site", muted = t.site == null, onClick = t.site?.let { s -> { open(Sub.Site(s.id)) } })
+            FactRow("Assigned to", t.assignee?.name ?: "Nobody", muted = t.assignee == null, onClick = if (canEdit) { { sending = true } } else null)
+            t.queue?.let { q -> FactRow("Queue", q.name, onClick = if (canEdit) { { queueing = true } } else null) }
+            if (t.tags.isNotEmpty()) FactRow("Tags", t.tags.joinToString(", "))
+        }
+        TicketRelations(app, t, canEdit, open) { reload++ }
         TicketTimeSuggestions(time)
         ErrorBox(time.error)
-        TicketRelations(app, t, canEdit, open) { reload++ }
-
-        if (canEdit) {
-            // The things done most on site, as icons; hold one to see what it does
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                if (time.allowed) {
-                    ActionIcon(if (time.runningHere) "Stop timer" else "Start timer",
-                        if (time.runningHere) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                        tint = if (time.runningHere) MaterialTheme.colorScheme.error else null) { time.toggleTimer() }
-                    ActionIcon("Add time", Icons.Outlined.MoreTime) { time.adding = true }
-                }
-                if (parts.list != null) ActionIcon("Add part", Icons.Outlined.AddBox) { parts.picking = true }
-                ActionIcon("Add note", Icons.Outlined.EditNote) { addingNote = true }
-                Box {
-                    ActionIcon("Attach photo or video", Icons.Outlined.AttachFile) { attach = true }
-                    DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
-                        DropdownMenuItem(text = { Text("Take a photo") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
-                            onClick = { attach = false; cameraUri(context, "jpg").also { pendingCamera = it; takePhoto.launch(it) } })
-                        DropdownMenuItem(text = { Text("Record a video") }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) },
-                            onClick = { attach = false; cameraUri(context, "mp4").also { pendingCamera = it; takeVideo.launch(it) } })
-                        DropdownMenuItem(text = { Text("From the gallery") }, leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                            onClick = {
-                                attach = false
-                                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            })
+        uploads.filter { it.ticketId == id }.forEach { u ->
+            Column(Modifier.fillMaxWidth()) {
+                Text(if (u.video) "Uploading a video" else "Uploading a photo", style = MaterialTheme.typography.bodyMedium)
+                if (u.error != null) {
+                    Text(u.error, color = MaterialTheme.colorScheme.error)
+                    Row {
+                        TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
+                        TextButton(onClick = { app.uploads.dismiss(u.id) }) { Text("Remove") }
                     }
-                }
+                } else LinearProgressIndicator(progress = { u.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
-        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-        val mine = uploads.filter { it.ticketId == id }
-        SecondaryTabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-            Tab(tab == 0, { tab = 0 }, text = { Text("Notes") })
-            Tab(tab == 1, { tab = 1 }, text = {
-                Text("Photos & videos" + if (t.mediaList.isNotEmpty()) " (${t.mediaList.size})" else "")
-            })
+        // The same tabs as on the desktop
+        val tabs = listOfNotNull(Triple("activity", "Activity", null), Triple("notes", "Notes", "${t.notesList.size}".takeIf { t.notesList.isNotEmpty() }),
+            Triple("photos", "Photos", "${t.mediaList.size}".takeIf { t.mediaList.isNotEmpty() }),
+            Triple("time", "Time", duration(time.minutes).takeIf { time.minutes > 0 }).takeIf { time.allowed },
+            Triple("parts", "Parts", "${parts.list?.size}".takeIf { !parts.list.isNullOrEmpty() }).takeIf { parts.list != null })
+        val at = tabs.indexOfFirst { it.first == tab }.coerceAtLeast(0)
+        SecondaryScrollableTabRow(selectedTabIndex = at, containerColor = Color.Transparent, edgePadding = 0.dp, minTabWidth = 64.dp) {
+            tabs.forEachIndexed { i, (key, label, count) ->
+                Tab(at == i, { tab = key }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = { Text(label + (count?.let { "  $it" } ?: ""), maxLines = 1) })
+            }
         }
-        if (mine.isNotEmpty()) {
-            mine.forEach { u ->
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(if (u.video) "Uploading a video" else "Uploading a photo", style = MaterialTheme.typography.labelLarge)
-                        if (u.error != null) {
-                            Text(u.error, color = MaterialTheme.colorScheme.error)
-                            Row {
-                                TextButton(onClick = { app.uploads.retry(u.id) }) { Text("Try again") }
-                                TextButton(onClick = { app.uploads.dismiss(u.id) }) { Text("Remove") }
-                            }
-                        } else {
-                            LinearProgressIndicator(progress = { u.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        }
-                    }
+        when (tabs[at].first) {
+            "photos" -> if (t.mediaList.isEmpty()) Empty("No photos or videos yet", if (canEdit) "Add them with Photo below." else null)
+                else MediaGrid(app, t.mediaList) { m ->
+                    open(Sub.Media(m.id, m.kind, t.number, MediaRevs.of(m.id, m.rev), ticketId = t.id, group = t.mediaList))
                 }
-            }
+            "time" -> TicketTimeList(time, canAdd = canEdit)
+            "parts" -> TicketParts(parts, canEdit, open)
+            "notes" -> ActivityList(app, t, myId, canEditAll = canDelete, open = open, notesOnly = true) { reload++ }
+            else -> ActivityList(app, t, myId, canEditAll = canDelete, open = open) { reload++ }
         }
-        if (tab == 0) {
-            ActivityList(app, t, myId, canEditAll = canDelete, open = open) { reload++ }
-        } else if (t.mediaList.isEmpty()) {
-            Muted(if (canEdit) "No photos or videos yet. Add them with the paperclip." else "No photos or videos yet.")
-        } else {
-            MediaGrid(app, t.mediaList) { m ->
-                open(Sub.Media(m.id, m.kind, t.number, MediaRevs.of(m.id, m.rev), ticketId = t.id, group = t.mediaList))
-            }
-        }
-        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** A long description starts short, so what happened on the ticket isn't screens away. */
+@Composable
+private fun LongText(text: String) {
+    var all by rememberSaveable(text) { mutableStateOf(false) }
+    var more by remember(text) { mutableStateOf(false) }
+    Column {
+        Text(text, maxLines = if (all) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis, onTextLayout = { if (!all) more = it.hasVisualOverflow })
+        if (more) TextButton(onClick = { all = !all }, contentPadding = PaddingValues(0.dp)) { Text(if (all) "Show less" else "Show all of it") }
     }
 }
 
@@ -863,7 +520,6 @@ class TicketPartsState(val ticketId: String) {
     var list by mutableStateOf(ScreenCache.get<List<io.github.justinmarxgit.wiretrack.data.Item>>("parts:$ticketId"))
     var reload by mutableStateOf(0)
     var picking by mutableStateOf(false)
-    var showing by mutableStateOf(false)
 }
 
 @Composable
@@ -876,34 +532,28 @@ private fun rememberTicketParts(app: WireTrackApp, t: Ticket): TicketPartsState 
     return state
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TicketPartsDialogs(app: WireTrackApp, t: Ticket, state: TicketPartsState, canEdit: Boolean, open: (Sub) -> Unit) {
+private fun TicketPartsDialogs(app: WireTrackApp, t: Ticket, state: TicketPartsState) {
     var chosen by remember { mutableStateOf<io.github.justinmarxgit.wiretrack.data.Item?>(null) }
     if (state.picking) PartPicker(app, onDismiss = { state.picking = false }) { state.picking = false; chosen = it }
     chosen?.let { item ->
         ItemActionDialog(app, item, "allocate", presetTicket = t, onDismiss = { chosen = null }) { chosen = null; state.reload++ }
     }
-    if (state.showing) ModalBottomSheet(onDismissRequest = { state.showing = false }) {
-        Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 24.dp)) {
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Parts (${state.list.orEmpty().size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (canEdit) IconButton(onClick = { state.showing = false; state.picking = true }) {
-                    Icon(Icons.Outlined.AddBox, "Add part")
-                }
-            }
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                state.list.orEmpty().forEach { p ->
-                    ListItem(
-                        headlineContent = { Text(p.name) },
-                        supportingContent = { Text(listOfNotNull(p.amount, if (p.status == "installed") "installed" else "not installed yet",
-                            p.installLocation.ifBlank { null }, p.serial?.let { "SN $it" }).joinToString(" · ")) },
-                        modifier = Modifier.clickable { state.showing = false; open(Sub.Item(p.id)) },
-                    )
-                }
-            }
-        }
+}
+
+@Composable
+private fun TicketParts(state: TicketPartsState, canEdit: Boolean, open: (Sub) -> Unit) {
+    val list = state.list.orEmpty()
+    if (list.isEmpty()) Muted("No parts on this ticket yet.")
+    Column {
+        Column { list.forEach { p ->
+            ListItem(headlineContent = { Text(p.name) },
+                supportingContent = { Text(listOfNotNull(if (p.status == "installed") "Installed" else "Not installed yet",
+                    p.installLocation.ifBlank { null }, p.serial?.let { "SN $it" }).joinToString(", ")) },
+                trailingContent = { Text(p.amount) }, modifier = Modifier.clickable { open(Sub.Item(p.id)) })
+        } }
     }
+    if (canEdit) SecondButton("Add a part", { state.picking = true })
 }
 
 /** Search stock to put on a ticket. */
@@ -974,19 +624,6 @@ private fun DeleteTicketDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Un
 }
 
 @Composable
-internal fun QuickAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier,
-                        onClick: () -> Unit) {
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium,
-        modifier = modifier.heightIn(min = 72.dp)) {
-        Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center) {
-            Icon(icon, null)
-            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
-        }
-    }
-}
-
-@Composable
 internal fun MediaGrid(app: WireTrackApp, items: List<MediaItem>, onOpen: (MediaItem) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items.chunked(3).forEach { row ->
@@ -1042,7 +679,7 @@ private fun EditTicketDialog(app: WireTrackApp, t: Ticket, onDismiss: () -> Unit
             }
         },
         confirmButton = {
-            TextButton(enabled = title.isNotBlank(), onClick = {
+            MainButton(enabled = title.isNotBlank(), onClick = {
                 scope.launch {
                     try {
                         app.api.updateTicket(t.id, buildJsonObject {

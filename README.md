@@ -1,14 +1,17 @@
 # WireTrack
 
-Free, open-source tickets and inventory for installation electricians, built for the phone.
+Free, open-source tickets and inventory for installation electricians, on the phone and at the desk.
 
-WireTrack runs on your own server (a Proxmox LXC or VM) and talks to an Android app that works
-on site with or without signal. It is GPL-3.0 licensed and has no tracking, ads or cloud account.
+WireTrack runs on your own server (a Proxmox LXC or VM). On site there's an Android app that works
+with or without signal; at a desk, open the server's address in a browser. It is GPL-3.0 licensed and has no tracking, ads or cloud account.
 
 > **Status: in active development.** The server and the Android app work together today, and every
 > release can update from the one before it. Before 1.0, expect things to keep moving. See the
 > [roadmap](#roadmap) for what's next.
 
+<p>
+  <img src="docs/images/desktop.png" width="100%" alt="The ticket list on a desktop">
+</p>
 <p>
   <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/1_tickets.png" width="24%" alt="Ticket list">
   <img src="android/fastlane/metadata/android/en-US/images/phoneScreenshots/2_ticket.png" width="24%" alt="A ticket">
@@ -35,7 +38,9 @@ on site with or without signal. It is GPL-3.0 licensed and has no tracking, ads 
 - **User control.** Custom roles, two-step sign-in, single sign-on (NetBird, Authentik, Keycloak,
   Zitadel, Entra ID, Google, any OpenID Connect provider) and an audit log. Nobody gets in unless an
   admin allows it.
-- **Web admin** at `/admin` for people, roles, sign-in, workflow and server updates.
+- **On the desktop too.** The same tickets, plan, sites, inventory and time in a browser, with tables, filters,
+  tickets in tabs and changes to many tickets at once. People, roles, sign-in, workflow and server updates are
+  under Settings.
 
 ## Install the server
 
@@ -122,6 +127,8 @@ cd android
 ./gradlew assembleDebug testDebugUnitTest
 ```
 
+How the app and the desktop page should look and work is in [docs/design.md](docs/design.md).
+
 The API is documented at `/api/docs` on a server started with `WIRETRACK_API_DOCS=1` (off by default). `server/bench/api_bench.py` measures
 throughput and latency.
 
@@ -136,3 +143,6 @@ Next: **1.0**, with the app on F-Droid.
 ## License
 
 [GPL-3.0](LICENSE). Free for anyone to use, change and share; changes you distribute stay open.
+
+The [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) font is under the
+[SIL Open Font License](docs/licenses/atkinson-next-OFL.txt). The icons are Google's Material Icons, under the Apache License 2.0.

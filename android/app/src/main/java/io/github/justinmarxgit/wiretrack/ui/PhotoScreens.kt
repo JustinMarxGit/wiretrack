@@ -9,13 +9,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -256,7 +254,7 @@ fun DrawScreen(app: WireTrackApp, d: Sub.Draw, onBack: () -> Unit) {
     }
     fun back() { if (strokes.isEmpty()) onBack() else leaving = true }
     BackHandler { back() }
-    if (leaving) androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = { leaving = false },
+    if (leaving) AlertDialog(properties = keepOpen, onDismissRequest = { leaving = false },
         title = { Text("Throw away the drawing?") }, text = { Text("It hasn't been saved.") },
         confirmButton = { TextButton(onClick = onBack) { Text("Throw away", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { leaving = false }) { Text("Keep drawing") } })

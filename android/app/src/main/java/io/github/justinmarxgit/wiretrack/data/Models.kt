@@ -250,6 +250,10 @@ data class Ticket(
 )
 
 @Serializable
+data class TicketCounts(val open: Int = 0, val mine: Int = 0, val unassigned: Int = 0, val overdue: Int = 0, val today: Int = 0,
+                        val queues: Map<String, Int> = emptyMap())
+
+@Serializable
 data class TicketBrief(val id: String, val number: String, val title: String = "", val status: String = "")
 
 @Serializable

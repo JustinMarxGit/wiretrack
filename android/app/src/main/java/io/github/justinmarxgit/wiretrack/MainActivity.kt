@@ -22,11 +22,12 @@ class MainActivity : ComponentActivity() {
         val app = application as WireTrackApp
         setContent {
             val look by app.looks.look.collectAsState()
-            // Status and navigation bar icons follow the app's light/dark choice, not just the phone's
+            // The navigation bar's buttons follow the app's light/dark choice, not just the phone's
             val dark = when (look.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
             LaunchedEffect(dark) {
-                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                // The bar at the top is dark either way, so its icons are always light
+                enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT), navigationBarStyle =
+                    if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT))
             }
             WireTrackTheme(look) {
                 AppRoot(app)

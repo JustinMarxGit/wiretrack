@@ -25,13 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -346,19 +344,16 @@ fun TemplatesScreen(app: WireTrackApp, canEdit: Boolean, open: (Sub) -> Unit, on
     var templates by remember { mutableStateOf<List<ChecklistTemplate>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { try { templates = app.api.templates() } catch (e: Exception) { error = e.friendly() } }
-    Page("Checklists", onBack = onBack, actions = {
-        if (canEdit) IconButton(onClick = { open(Sub.Template(null, null)) }) { Icon(Icons.Outlined.Add, "New checklist") }
-    }) {
-        
+    Page("Checklists", onBack = onBack) {
         ErrorBox(error)
         if (canEdit) BigButton("New checklist", { open(Sub.Template(null, null)) })
         val list = templates ?: return@Page Loading()
-        list.forEach { t ->
+        Column { list.forEach { t ->
             ListItem(headlineContent = { Text(t.name) },
                 supportingContent = { Text(listOfNotNull(t.description.ifBlank { null }, "version ${t.version}",
                     if (t.used > 0) "used ${t.used}×" else null).joinToString(" · ")) },
                 modifier = Modifier.clickable { open(Sub.Template(t.id, null)) })
-        }
+        } }
     }
 }
 
@@ -372,7 +367,7 @@ private fun SignatureDialog(onDismiss: () -> Unit, onDone: (String, ByteArray) -
     var name by remember { mutableStateOf("") }
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val ink = MaterialTheme.colorScheme.onSurface
-    androidx.compose.material3.AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Signature") },
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text("Signature") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name of the person signing") }, singleLine = true)
@@ -399,7 +394,7 @@ private fun SignatureDialog(onDismiss: () -> Unit, onDone: (String, ByteArray) -
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && strokes.isNotEmpty(), onClick = {
+            MainButton(enabled = name.isNotBlank() && strokes.isNotEmpty(), onClick = {
                 // Black ink on white, whatever the theme, so it prints and reads like paper
                 val w = size.width.coerceAtLeast(1); val h = size.height.coerceAtLeast(1)
                 val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)

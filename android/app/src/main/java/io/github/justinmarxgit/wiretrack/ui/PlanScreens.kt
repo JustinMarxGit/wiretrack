@@ -1,5 +1,9 @@
 package io.github.justinmarxgit.wiretrack.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material.icons.outlined.ConfirmationNumber
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.ui.graphics.Color
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -31,19 +35,13 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,22 +108,19 @@ fun PlanTab(app: WireTrackApp, open: (Sub) -> Unit) {
     var calendar by rememberSaveable { mutableStateOf(false) }
     var showDone by rememberSaveable { mutableStateOf(false) }
     var ordering by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    if (menu) ActSheet(null, listOfNotNull(
+        if (calendar) null else Act(if (showDone) "Hide what's done" else "Show what's done", Icons.Outlined.TaskAlt) { showDone = !showDone },
+        if (calendar) null else Act("Change the order", Icons.Outlined.SwapVert) { ordering = true },
+        Act("Reminders", Icons.Outlined.Settings) { open(Sub.PlanSettings) }), onDismiss = { menu = false })
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(!calendar, { calendar = false }, { Text("To-do list") })
-            Spacer(Modifier.size(8.dp))
-            FilterChip(calendar, { calendar = true }, { Text("Calendar") })
-            Spacer(Modifier.weight(1f))
-            if (!calendar) {
-                androidx.compose.material3.IconToggleButton(showDone, { showDone = it }) {
-                    Icon(Icons.Outlined.TaskAlt, if (showDone) "Hide done" else "Show done")
-                }
-                androidx.compose.material3.IconToggleButton(ordering, { ordering = it }) {
-                    Icon(Icons.Outlined.SwapVert, if (ordering) "Done ordering" else "Change order")
-                }
+        AppBar({ Text(if (ordering) "Change the order" else "Plan") }) {
+            if (ordering) TextButton(onClick = { ordering = false }) { Text("Done") } else {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Order, done and reminders") }
+                HomeActions(app, open)
             }
-            IconButton(onClick = { open(Sub.PlanSettings) }) { Icon(Icons.Outlined.Settings, "Reminders") }
         }
+        if (!ordering) ViewTabs(listOf("To do", "Calendar"), if (calendar) 1 else 0) { calendar = it == 1 }
         if (calendar) CalendarView(app, open) else TodoList(app, open, showDone, ordering)
     }
 }
@@ -168,39 +163,39 @@ private fun TodoList(app: WireTrackApp, open: (Sub) -> Unit, showDone: Boolean, 
         scope.launch { try { app.api.reorderTodos(order) } catch (e: Exception) { error = e.friendly() } }
     }
 
-    Scaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, "Add to-do") }, text = { Text("Add to-do") })
+    Scaffold(contentWindowInsets = WindowInsets(0), floatingActionButton = {
+        if (!ordering) ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New to-do") })
     }) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
             ErrorBox(error)
             val list = todos ?: return@Column Loading()
             val shown = list.filter { showDone || !it.done }
-            if (shown.isEmpty()) Muted("Nothing planned.")
+            if (shown.isEmpty()) Empty("Nothing planned", "Add what you need to do, for a day or for later.")
             val today = LocalDate.now().toString()
             // Undone ones from earlier days come first, then today onward, then the ones without a day
             shown.groupBy { t -> t.day?.let { if (it < today && !t.done) "0" else it } ?: "z" }.toSortedMap().forEach { (key, items) ->
                 val group = items.sortedWith(compareBy({ it.position }, { it.startTime ?: "99" }))
                 Text(dayLabel(if (key == "0") "0000-01-01" else group.first().day), style = MaterialTheme.typography.titleSmall,
                     color = if (key == "0") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 12.dp))
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp))
                 group.forEachIndexed { i, t ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium,
-                        onClick = { editing = t }) {
-                        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(t.done, { tick(t, it) })
-                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                                Text(t.title, textDecoration = if (t.done) TextDecoration.LineThrough else null,
-                                    color = if (t.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-                                val bits = listOfNotNull(t.whenText(), t.site, t.ticketNumber?.let { "$it ${t.ticketTitle.orEmpty()}".trim() })
-                                if (bits.isNotEmpty()) Muted(bits.joinToString(" · "))
-                            }
-                            if (ordering) {
-                                IconButton(enabled = i > 0, onClick = { move(group, i, -1) }) { Icon(Icons.Outlined.ArrowUpward, "Earlier") }
-                                IconButton(enabled = i < group.size - 1, onClick = { move(group, i, 1) }) { Icon(Icons.Outlined.ArrowDownward, "Later") }
-                            } else if (t.ticketId != null) TextButton(onClick = { open(Sub.Ticket(t.ticketId)) }) { Text("Ticket") }
+                    Row(Modifier.fillMaxWidth().clickable { editing = t }.heightIn(min = 56.dp).padding(start = 4.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(t.done, { tick(t, it) })
+                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                            Text(t.title, textDecoration = if (t.done) TextDecoration.LineThrough else null,
+                                color = if (t.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                            val bits = listOfNotNull(t.whenText(), t.site, t.ticketNumber)
+                            if (bits.isNotEmpty()) Muted(bits.joinToString(", "))
+                        }
+                        if (ordering) {
+                            IconButton(enabled = i > 0, onClick = { move(group, i, -1) }) { Icon(Icons.Outlined.ArrowUpward, "Earlier") }
+                            IconButton(enabled = i < group.size - 1, onClick = { move(group, i, 1) }) { Icon(Icons.Outlined.ArrowDownward, "Later") }
+                        } else if (t.ticketId != null) IconButton(onClick = { open(Sub.Ticket(t.ticketId)) }) {
+                            Icon(Icons.Outlined.ConfirmationNumber, "Open ${t.ticketNumber}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    HorizontalDivider()
                 }
             }
             Spacer(Modifier.heightIn(min = 96.dp))
@@ -227,7 +222,7 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
         adding = false; editing = null; reload++
     }
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Previous month") }
             Text(month.month.getDisplayName(TextStyle.FULL, locale) + " " + month.year,
@@ -254,7 +249,7 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
                             val due = d?.due?.count { it.dueDate == day.toString() } ?: 0
                             val selected = day == picked
                             Column(Modifier.fillMaxSize()
-                                .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                                     MaterialTheme.shapes.small)
                                 .then(if (day == LocalDate.now()) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier)
                                 .clickable { picked = day }, horizontalAlignment = Alignment.CenterHorizontally,
@@ -277,7 +272,7 @@ private fun CalendarView(app: WireTrackApp, open: (Sub) -> Unit) {
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(picked.format(DAY_HEAD), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = { adding = true }) { Text("+ Add to-do") }
+            TextButton(onClick = { adding = true }) { Text("New to-do") }
         }
         if (d == null && error == null) Loading()
         d?.due?.filter { it.dueDate == picked.toString() }?.forEach { t ->
@@ -338,7 +333,7 @@ fun TodoDialog(app: WireTrackApp, todo: Todo?, presetTicket: Ticket?, presetDay:
         ticket = t; pickingTicket = false
         if (t?.site != null) site = Site(t.site.id, t.site.name)  // the ticket's site comes along
     }
-    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(if (todo == null) "Add to-do" else "To-do") },
+    AlertDialog(properties = keepOpen, onDismissRequest = onDismiss, title = { Text(if (todo == null) "New to-do" else "To-do") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DraftHint(restored) { title = todo?.title ?: presetTicket?.title ?: ""; note = todo?.note ?: ""; Drafts.clear("$dk:title", "$dk:note") }
@@ -367,7 +362,7 @@ fun TodoDialog(app: WireTrackApp, todo: Todo?, presetTicket: Ticket?, presetDay:
             }
         },
         confirmButton = {
-            TextButton(enabled = title.isNotBlank() && !busy, onClick = {
+            MainButton(enabled = title.isNotBlank() && !busy, onClick = {
                 busy = true
                 scope.launch {
                     try {

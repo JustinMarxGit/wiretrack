@@ -1,34 +1,23 @@
 package io.github.justinmarxgit.wiretrack.ui
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PictureAsPdf
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,16 +27,12 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -105,7 +90,7 @@ fun LoginsSection(app: WireTrackApp, item: Item, canEdit: Boolean, addRequests: 
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { copy(context, l.label, l.secret ?: ""); shown = null }) { Text("Copy password") } },
+            confirmButton = { MainButton(onClick = { copy(context, l.label, l.secret ?: ""); shown = null }) { Text("Copy password") } },
             dismissButton = { TextButton(onClick = { shown = null }) { Text("Close") } },
         )
     }
@@ -157,7 +142,7 @@ private fun LoginDialog(existing: DeviceLogin?, onDismiss: () -> Unit, onSave: (
             }
         },
         confirmButton = {
-            TextButton(enabled = label.isNotBlank(), onClick = {
+            MainButton(enabled = label.isNotBlank(), onClick = {
                 onSave(buildJsonObject {
                     put("label", label.trim()); put("username", username.trim()); put("address", address.trim()); put("note", note.trim())
                     if (existing == null || secret.isNotEmpty()) put("secret", secret)
@@ -208,7 +193,7 @@ fun DocumentsSection(app: WireTrackApp, item: Item, canEdit: Boolean, open: (Sub
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                MainButton(onClick = {
                     picked = null; progress = 0f; error = null
                     scope.launch {
                         try {

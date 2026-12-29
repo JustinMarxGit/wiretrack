@@ -2,13 +2,13 @@
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from .. import audit, config, oidc, security, settings
-from ..auth import AnyCaller, client_ip, now, restrictions_for, revoke_device, sign_in
+from ..auth import REFRESH_TTL, WEB_TTL, AnyCaller, client_ip, now, restrictions_for, revoke_device, sign_in
 from ..auth import refresh as do_refresh
 from ..db import DB
 from ..errors import ApiError
@@ -28,6 +28,33 @@ def _limit(request: Request) -> str:
     if not login_limiter.hit(ip):
         raise ApiError(429, "rate_limited", "Too many sign-in attempts. Wait a few minutes and try again.")
     return ip
+
+
+# Browsers -------------------------------------------------------------------------------
+#
+# The desktop app says so with a header. It gets the short-lived access token to use, and the token that keeps it
+# signed in goes in a cookie its own scripts can't read (so a bad script couldn't take it along). The cookie is only
+# sent to /api/auth, never from another site, and only counts together with the header, which another site can't add.
+
+COOKIE = "wt_session"
+
+
+def _browser(request: Request) -> str | None:
+    """"stay" or "session" from the desktop app, None for the phone app and scripts."""
+    mode = request.headers.get("x-wiretrack-web", "")
+    return mode if mode in ("stay", "session") else None
+
+
+def _answer(request: Request, response: Response, result: dict, stay: bool | None = None) -> dict:
+    mode = _browser(request)
+    if mode is None or "refresh_token" not in result:
+        return result
+    stay = mode == "stay" if stay is None else stay
+    response.set_cookie(COOKIE, ("stay." if stay else "session.") + result.pop("refresh_token"), path="/api/auth",
+                        max_age=int(REFRESH_TTL.total_seconds()) if stay else None, httponly=True, samesite="strict",
+                        # On a home network without https the browser would throw a Secure cookie away
+                        secure=request.url.scheme == "https" or request.headers.get("origin", "").startswith("https:"))
+    return result
 
 
 @router.get("/status")
@@ -65,7 +92,7 @@ def _wrong(user: User) -> None:
 
 
 @router.post("/auth/login")
-def login(body: Login, request: Request, s: DB):
+def login(body: Login, request: Request, response: Response, s: DB):
     ip = _limit(request)
     name = body.username.strip().lower()
     user = s.scalar(select(User).where((func.lower(User.username) == name) | (func.lower(User.email) == name))
@@ -106,8 +133,8 @@ def login(body: Login, request: Request, s: DB):
         s.add(LoginChallenge(hash=security.token_hash(challenge), user_id=user.id, device_name=body.device_name,
                              platform=body.platform, expires_at=t + CHALLENGE_TTL))
         return {"mfa_required": True, "challenge": challenge}
-    return sign_in(s, user, name=body.device_name, platform=body.platform, method="password", ip=ip,
-                   restrictions=restrictions_for(s, user))
+    return _answer(request, response, sign_in(s, user, name=body.device_name, platform=body.platform,
+                                              method="password", ip=ip, restrictions=restrictions_for(s, user)))
 
 
 class MfaLogin(BaseModel):
@@ -117,7 +144,7 @@ class MfaLogin(BaseModel):
 
 
 @router.post("/auth/login/mfa")
-def login_mfa(body: MfaLogin, request: Request, s: DB):
+def login_mfa(body: MfaLogin, request: Request, response: Response, s: DB):
     from .. import vault
     ip = _limit(request)
     ch = s.get(LoginChallenge, security.token_hash(body.challenge), with_for_update=True)
@@ -149,23 +176,30 @@ def login_mfa(body: MfaLogin, request: Request, s: DB):
     s.delete(ch)
     if user.disabled:
         raise ApiError(401, "bad_credentials", BAD_LOGIN)
-    return sign_in(s, user, name=ch.device_name, platform=ch.platform, method="password", ip=ip,
-                   restrictions=restrictions_for(s, user))
+    return _answer(request, response, sign_in(s, user, name=ch.device_name, platform=ch.platform, method="password",
+                                              ip=ip, restrictions=restrictions_for(s, user)))
 
 
 class Refresh(BaseModel):
-    refresh_token: str = Field(max_length=100)
+    refresh_token: str = Field(default="", max_length=100)  # browsers have it in their cookie instead
     # The app holds on to unsent work when it's told to set up two-step sign-in first (0.14 and newer)
     keeps_unsent: bool = False
 
 
 @router.post("/auth/refresh")
-def refresh(body: Refresh, request: Request, s: DB):
+def refresh(body: Refresh, request: Request, response: Response, s: DB):
+    if _browser(request) and not body.refresh_token:
+        kind, _, token = request.cookies.get(COOKIE, "").partition(".")
+        stay = kind == "stay"
+        return _answer(request, response, do_refresh(s, token, client_ip(request),
+                                                     web_ttl=REFRESH_TTL if stay else WEB_TTL), stay)
     return do_refresh(s, body.refresh_token, client_ip(request), body.keeps_unsent)
 
 
 @router.post("/auth/logout")
-def logout(c: AnyCaller, request: Request, s: DB):
+def logout(c: AnyCaller, request: Request, response: Response, s: DB):
+    if _browser(request):
+        response.delete_cookie(COOKIE, path="/api/auth", httponly=True, samesite="strict")
     revoke_device(s, c.device, "signed_out")
     audit.record(s, "logout", actor=c.user, ip=client_ip(request), device=c.device.name)
     return {"ok": True}
@@ -204,7 +238,7 @@ class Exchange(BaseModel):
 
 
 @router.post("/auth/oidc/exchange")
-def oidc_exchange(body: Exchange, request: Request, s: DB):
+def oidc_exchange(body: Exchange, request: Request, response: Response, s: DB):
     ip = _limit(request)
-    return oidc.exchange(s, code=body.code, code_verifier=body.code_verifier, ip=ip)
+    return _answer(request, response, oidc.exchange(s, code=body.code, code_verifier=body.code_verifier, ip=ip))
 

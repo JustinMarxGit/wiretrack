@@ -8,8 +8,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -20,20 +23,20 @@ import kotlinx.serialization.json.jsonObject
 data class Look(
     /** auto (follow the phone), light or dark */
     val theme: String = "auto",
-    /** amber, ocean, forest, slate, berry, contrast, phone (Material You colours) or custom */
-    val palette: String = "amber",
+    /** earth, amber, ocean, forest, slate, berry, contrast, phone (Material You colours) or custom */
+    val palette: String = "earth",
     /** #RRGGBB, used with palette = custom */
-    val primary: String = "#8A5A00",
-    /** system, atkinson, lexend, mono or serif */
-    val font: String = "system",
+    val primary: String = "#0B6B46",
+    /** next (Atkinson Hyperlegible Next, as on the desktop), system, atkinson, lexend, mono or serif */
+    val font: String = "next",
     /** Text size: 0.85 to 1.5 */
     val textScale: Float = 1f,
     val boldText: Boolean = false,
     /** compact, comfortable, or large (gloves: everything bigger and easier to hit) */
     val size: String = "comfortable",
     /** Corner roundness in dp */
-    val corners: Int = 14,
-    /** Bottom tabs in order; ones left out are hidden (More always stays) */
+    val corners: Int = 6,
+    /** Bottom tabs in order; ones left out are hidden. "more" in older looks is the account button now. */
     val tabs: List<String> = DEFAULT_TABS,
     val startTab: String = "tickets",
     val photosInLists: Boolean = true,
@@ -43,7 +46,7 @@ data class Look(
     val scrollbarLeft: Boolean = false,
 ) {
     companion object {
-        val DEFAULT_TABS = listOf("tickets", "inventory", "sites", "plan", "time", "more")
+        val DEFAULT_TABS = listOf("tickets", "plan", "sites", "inventory", "time")
     }
 }
 
@@ -69,6 +72,10 @@ class Looks(context: Context, private val api: () -> Api) {
     private val _filters = MutableStateFlow(savedFilters())
     val filters: StateFlow<List<SavedFilter>> = _filters.asStateFlow()
 
+    /** Ticket lists people saved, here or on the desktop (it says they're in this app's list menu too). */
+    private val _views = MutableStateFlow(savedViews())
+    val views: StateFlow<List<SavedFilter>> = _views.asStateFlow()
+
     private val _plan = MutableStateFlow(planSettings())
     val plan: StateFlow<PlanSettings> = _plan.asStateFlow()
 
@@ -80,9 +87,7 @@ class Looks(context: Context, private val api: () -> Api) {
     }.getOrNull() ?: PlanSettings()
 
     fun setPlan(p: PlanSettings) {
-        prefs = JsonObject(prefs + ("plan" to json.encodeToJsonElement(p)))
-        publish()
-        push()
+        change("plan", json.encodeToJsonElement(p))
     }
 
     private fun parse(text: String?): JsonObject =
@@ -97,42 +102,66 @@ class Looks(context: Context, private val api: () -> Api) {
         prefs["saved_filters"]?.let { json.decodeFromJsonElement<List<SavedFilter>>(it) }
     }.getOrNull() ?: emptyList()
 
+    private fun savedViews(): List<SavedFilter> = runCatching {
+        prefs["ticket_views"]?.let { json.decodeFromJsonElement<List<SavedFilter>>(it) }
+    }.getOrNull() ?: emptyList()
+
+    fun saveView(v: SavedFilter) = change("ticket_views",
+        json.encodeToJsonElement(savedViews().filterNot { it.name.equals(v.name, ignoreCase = true) } + v))
+
+    fun deleteView(name: String) = change("ticket_views", json.encodeToJsonElement(savedViews().filterNot { it.name == name }))
+
     private fun publish() {
         store.edit().putString("prefs", prefs.toString()).putString("default", defaultLook.toString()).apply()
         _look.value = effective()
         _filters.value = savedFilters()
+        _views.value = savedViews()
         val p = planSettings()
         if (p != _plan.value) { _plan.value = p; onPlanChanged?.invoke() }
     }
 
-    /** Fetches the latest from the server (another phone may have changed it). */
+    /**
+     * Fetches the latest from the server (another phone or the desktop may have changed it), with what was changed here
+     * on top. The server keeps the preferences as one piece, so only the parts changed here may be written over it.
+     */
     fun refresh() = scope.launch {
-        // A change made without signal goes up first, so the server's older copy doesn't undo it
-        if (store.getBoolean("dirty", false) && runCatching { api().savePrefs(prefs) }.isFailure) return@launch
-        store.edit().putBoolean("dirty", false).apply()
-        runCatching { api().prefs() }.getOrNull()?.let { r ->
-            prefs = r.prefs
+        turn.withLock {
+            val who = api().account
+            val r = runCatching { api().prefs() }.getOrNull() ?: return@launch
+            val sending = prefs
+            val keys = changed()
+            val merged = merge(r.prefs, sending, keys)
+            if (keys.isNotEmpty() && runCatching { api().savePrefs(merged) }.isFailure) return@launch
+            if (api().account != who) return@launch  // someone else signed in meanwhile
+            // Something changed again meanwhile stays, and goes up next time
+            val again = keys.filter { prefs[it] != sending[it] } + (changed() - keys)
+            prefs = merge(merged, prefs, again.toSet())
+            store.edit().putStringSet("changed", again.toSet()).remove("dirty").apply()
             defaultLook = r.defaultLook
             publish()
         }
     }
 
-    private fun push() = scope.launch {
-        val ok = runCatching { api().savePrefs(prefs) }.isSuccess
-        store.edit().putBoolean("dirty", !ok).apply()
+    private val turn = Mutex()
+
+    /** What was changed here and isn't on the server yet. Older versions only noted that something was. */
+    private fun changed(): Set<String> =
+        store.getStringSet("changed", null)?.toSet() ?: if (store.getBoolean("dirty", false)) prefs.keys else emptySet()
+
+    private fun change(key: String, value: JsonElement?) {
+        prefs = JsonObject(if (value == null) prefs - key else prefs + (key to value))
+        store.edit().putStringSet("changed", changed() + key).apply()
+        publish()
+        refresh()
     }
 
     fun setLook(look: Look) {
-        prefs = JsonObject(prefs + ("look" to json.encodeToJsonElement(look)))
-        publish()
-        push()
+        change("look", json.encodeToJsonElement(look))
     }
 
     /** Back to the admin's default (or WireTrack's own). */
     fun resetLook() {
-        prefs = JsonObject(prefs - "look")
-        publish()
-        push()
+        change("look", null)
     }
 
     /** Admins: everyone who hasn't picked their own look gets this one. */
@@ -149,22 +178,22 @@ class Looks(context: Context, private val api: () -> Api) {
 
     fun saveFilter(f: SavedFilter) {
         val list = savedFilters().filterNot { it.name.equals(f.name, ignoreCase = true) } + f
-        prefs = JsonObject(prefs + ("saved_filters" to json.encodeToJsonElement(list)))
-        publish()
-        push()
+        change("saved_filters", json.encodeToJsonElement(list))
     }
 
     fun deleteFilter(name: String) {
         val list = savedFilters().filterNot { it.name == name }
-        prefs = JsonObject(prefs + ("saved_filters" to json.encodeToJsonElement(list)))
-        publish()
-        push()
+        change("saved_filters", json.encodeToJsonElement(list))
     }
 
     /** Someone else signs in on this phone: their own look, not the last person's. */
     fun forget() {
-        store.edit().putBoolean("dirty", false).apply()
+        store.edit().remove("dirty").remove("changed").apply()
         prefs = JsonObject(emptyMap())
         publish()
     }
 }
+
+/** The server's preferences with only the [keys] changed here taken from [mine] (one that's gone here is removed). */
+internal fun merge(server: JsonObject, mine: JsonObject, keys: Set<String>): JsonObject =
+    JsonObject(server.filterKeys { it !in keys } + mine.filterKeys { it in keys })

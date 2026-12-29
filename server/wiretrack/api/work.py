@@ -328,18 +328,44 @@ def _render(s: Session, tickets: list[Ticket], with_counts: bool = True) -> list
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 
 
+def _seen_by(c: Caller):
+    """Which tickets someone's lists show (the same rule as can_see); None: all of them."""
+    if c.has("tickets.view_all"):
+        return None
+    return or_(Ticket.assignee_id == c.user.id, Ticket.assignee_id.is_(None), Ticket.created_by == c.user.id,
+               Ticket.id.in_(select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)),
+               Ticket.queue_id.in_(select(QueueMember.queue_id).where(QueueMember.user_id == c.user.id)))
+
+
+@router.get("/tickets/counts")
+def ticket_counts(c: requires("tickets.view"), s: DB):
+    """How many open tickets there are in each list, for the numbers beside them on the desktop."""
+    day = today()
+    query = select(func.count(), func.count().filter(Ticket.assignee_id == c.user.id),
+                   func.count().filter(Ticket.assignee_id.is_(None)), func.count().filter(Ticket.due_date < day),
+                   func.count().filter(Ticket.due_date == day)).where(Ticket.status.notin_(closed_keys(s)))
+    queues = select(Ticket.queue_id, func.count()).where(Ticket.status.notin_(closed_keys(s)),
+                                                         Ticket.queue_id.is_not(None)).group_by(Ticket.queue_id)
+    if (seen := _seen_by(c)) is not None:
+        query, queues = query.where(seen), queues.where(seen)
+    total, mine, nobody, overdue, due_today = s.execute(query).one()
+    return {"open": total, "mine": mine, "unassigned": nobody, "overdue": overdue, "today": due_today,
+            "queues": {str(k): n for k, n in s.execute(queues)}}
+
+
 @router.get("/tickets")
 def list_tickets(c: requires("tickets.view"), s: DB, q: str = "", status: str = "", open: bool | None = None,
                  site_id: uuid.UUID | None = None, assignee: str = "", limit: int = Query(default=100, ge=1, le=500),
                  offset: int = Query(default=0, ge=0), sort: str = "updated", tag: str = "", due: str = "",
                  following: bool = False,
-                 sent_to_me: bool = False, queue: str = ""):
+                 sent_to_me: bool = False, queue: str = "", priority: str = ""):
     query = select(Ticket)
     mine = select(TicketFollower.ticket_id).where(TicketFollower.user_id == c.user.id)
     my_queues = select(QueueMember.queue_id).where(QueueMember.user_id == c.user.id)
-    if not c.has("tickets.view_all"):
-        query = query.where(or_(Ticket.assignee_id == c.user.id, Ticket.assignee_id.is_(None),
-                                Ticket.created_by == c.user.id, Ticket.id.in_(mine), Ticket.queue_id.in_(my_queues)))
+    if (seen := _seen_by(c)) is not None:
+        query = query.where(seen)
+    if priority:
+        query = query.where(Ticket.priority.in_([x for x in priority.split(",") if x]))
     if queue == "mine":
         query = query.where(Ticket.queue_id.in_(my_queues))
     elif queue == "none":
