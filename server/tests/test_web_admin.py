@@ -182,3 +182,12 @@ def test_ohms_are_readable_on_the_job_report():
     """The PDF's font has no ohm sign; a "?" after an insulation reading would make it useless."""
     from wiretrack.report import clean
     assert clean("Insulation 0.5 MΩ, loop 0.3 Ω, 10 k\u2126, ≥ 1") == "Insulation 0.5 Mohm, loop 0.3 ohm, 10 kohm, >= 1"
+
+
+def test_password_managers_can_tell_the_code_box(client):
+    """Some go by autocomplete, some by the name or id. Every box for an authenticator code is made by codeInput."""
+    js = client.get("/assets/core.js").text
+    box = js[js.index("function codeInput()"):][:300]
+    for part in ('id: "totpcode"', 'name: "totpcode"', 'autocomplete: "one-time-code"'):
+        assert part in box, part
+    assert js.count("= codeInput()") == 2  # signing in, and turning two-step sign-in on

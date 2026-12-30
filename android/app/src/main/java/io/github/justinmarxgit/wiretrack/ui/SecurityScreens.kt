@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -82,9 +83,9 @@ fun ChangePasswordScreen(app: WireTrackApp, forced: Boolean, onDone: () -> Unit)
 
     Page(if (forced) "Choose your password" else "Change password", onBack = if (forced) null else onDone) {
         if (forced) Muted("Your admin gave you a temporary password. Pick your own to carry on.")
-        PasswordField(current, { current = it; error = null }, if (forced) "Temporary password" else "Current password")
-        PasswordField(new, { new = it; error = null }, "New password", supporting = "At least 10 characters")
-        PasswordField(repeat, { repeat = it; error = null }, "Repeat new password", done = ::save)
+        PasswordField(current, { current = it; error = null }, if (forced) "Temporary password" else "Current password", fill = ContentType.Password)
+        PasswordField(new, { new = it; error = null }, "New password", supporting = "At least 10 characters", fill = ContentType.NewPassword)
+        PasswordField(repeat, { repeat = it; error = null }, "Repeat new password", done = ::save, fill = ContentType.NewPassword)
         ErrorBox(error)
         BigButton("Save password", ::save, busy = busy, enabled = current.isNotEmpty() && new.length >= 10 && repeat.isNotEmpty())
         if (forced) TextButton(onClick = { app.session.signOut() }) { Text("Sign out") }
@@ -175,7 +176,7 @@ fun TwoFactorScreen(app: WireTrackApp, forced: Boolean, onDone: () -> Unit) {
         }
         TextButton(onClick = { copy(context, "WireTrack key", s.secret) }) { Text("Copy key") }
         Text("2. Enter the code it shows", style = MaterialTheme.typography.titleMedium)
-        Field(code, { code = it; error = null }, "6-digit code", keyboard = KeyboardType.NumberPassword, done = ::enable)
+        CodeField(code, { code = it; error = null }, "6-digit code", done = ::enable)
         ErrorBox(error)
         BigButton("Turn on two-step sign-in", ::enable, busy = busy, enabled = code.trim().length == 6)
         if (forced) TextButton(onClick = { app.session.signOut() }) { Text("Sign out") }

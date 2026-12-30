@@ -5,6 +5,15 @@ Newest first. Add an entry here for every release (with the VERSION bump); a tes
 
 CHANGELOG = [
     {
+        "version": "0.15.1",
+        "title": "Password managers recognise the sign-in boxes",
+        "items": [
+            "The username, password and two-step code boxes now say what they are, so a password manager that "
+            "supports it can fill them in, on the phone and in the browser.",
+            "The code box is ready to type in as soon as it shows, and a code with a space (123 456) works.",
+        ],
+    },
+    {
         "version": "0.15.0",
         "title": "WireTrack on the desktop, and a new look on the phone",
         "items": [

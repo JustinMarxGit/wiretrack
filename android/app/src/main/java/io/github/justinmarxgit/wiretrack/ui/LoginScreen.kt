@@ -20,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -158,8 +161,13 @@ fun LoginScreen(app: WireTrackApp, endedBecause: String?) {
         Page("Two-step sign-in", onBack = { challenge = null; error = null }) {
             Muted(if (recovery) "Enter one of your recovery codes. Each one works once."
                   else "Enter the 6-digit code from your authenticator app.")
-            Field(code, { code = it; error = null }, if (recovery) "Recovery code" else "Code",
-                keyboard = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword, done = ::sendCode)
+            if (recovery) Field(code, { code = it; error = null }, "Recovery code", keyboard = KeyboardType.Ascii, done = ::sendCode)
+            else {
+                // Ready to type, and password managers offer the code without a tap
+                val here = remember { FocusRequester() }
+                LaunchedEffect(Unit) { here.requestFocus() }
+                CodeField(code, { code = it; error = null }, "Code", done = ::sendCode, modifier = Modifier.focusRequester(here))
+            }
             ErrorBox(error)
             BigButton("Sign in", ::sendCode, busy = busy, enabled = code.isNotBlank())
             TextButton(onClick = { recovery = !recovery; code = ""; error = null }) {
@@ -184,8 +192,8 @@ fun LoginScreen(app: WireTrackApp, endedBecause: String?) {
         val passwordForm = opts.password || (opts.passwordAdminOnly && showAdminLogin) || opts.providers.isEmpty()
         if (opts.providers.isNotEmpty() && passwordForm) HorizontalDivider(Modifier.padding(vertical = 4.dp))
         if (passwordForm) {
-            Field(username, { username = it; error = null }, "Username or email")
-            PasswordField(password, { password = it; error = null }, done = ::signIn)
+            Field(username, { username = it; error = null }, "Username or email", fill = ContentType.Username)
+            PasswordField(password, { password = it; error = null }, done = ::signIn, fill = ContentType.Password)
             if (opts.providers.isEmpty()) {
                 BigButton("Sign in", ::signIn, busy = busy, enabled = username.isNotBlank() && password.isNotEmpty())
             } else {

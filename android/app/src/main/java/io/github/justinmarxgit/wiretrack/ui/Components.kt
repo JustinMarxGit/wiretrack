@@ -46,6 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -106,6 +108,8 @@ fun Field(
     keyboard: KeyboardType = KeyboardType.Text,
     done: (() -> Unit)? = null,
     supporting: String? = null,
+    fill: ContentType? = null,
+    modifier: Modifier = Modifier,
 ) {
     OutlinedTextField(
         value = value,
@@ -116,13 +120,24 @@ fun Field(
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = if (done != null) ImeAction.Done else ImeAction.Next,
             autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onDone = { done?.invoke() }),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().fillWith(fill),
     )
 }
 
+/** Tells password managers what belongs in a field. */
+private fun Modifier.fillWith(type: ContentType?) = if (type == null) this else semantics { contentType = type }
+
+/** A code from an authenticator app. Android's name for it, and the older one for codes that more managers know. */
+private val AuthenticatorCode = ContentType("2faAppOTPCode") + ContentType.SmsOtpCode
+
+/** The box for a code from an authenticator app. Not a "number password": managers took it for the password. */
+@Composable
+fun CodeField(value: String, onChange: (String) -> Unit, label: String, done: () -> Unit, modifier: Modifier = Modifier) =
+    Field(value, onChange, label, keyboard = KeyboardType.Number, done = done, fill = AuthenticatorCode, modifier = modifier)
+
 @Composable
 fun PasswordField(value: String, onChange: (String) -> Unit, label: String = "Password", done: (() -> Unit)? = null,
-                  supporting: String? = null) {
+                  supporting: String? = null, fill: ContentType? = null) {
     var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
@@ -140,7 +155,7 @@ fun PasswordField(value: String, onChange: (String) -> Unit, label: String = "Pa
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password,
             imeAction = if (done != null) ImeAction.Done else ImeAction.Next),
         keyboardActions = KeyboardActions(onDone = { done?.invoke() }),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().fillWith(fill),
     )
 }
 

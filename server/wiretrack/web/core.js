@@ -242,6 +242,13 @@ function field(label, input, hint) {
     hint ? h("span", { class: "hint", text: hint }) : null);
 }
 
+/** The box for a code from an authenticator app. Password managers go by the name and id as well as autocomplete.
+ *  Seven characters: some show the code as "123 456". */
+function codeInput() {
+  return h("input", { type: "text", id: "totpcode", name: "totpcode", inputmode: "numeric",
+    autocomplete: "one-time-code", required: true, maxlength: "7", spellcheck: "false" });
+}
+
 function check(label, input, hint) {
   return h("label", { class: input.disabled ? "check disabled" : "check" }, input,
     h("span", {}, label, hint ? h("span", { class: "hint", text: hint }) : null));
@@ -318,8 +325,7 @@ async function renderLogin(message) {
 function renderMfa(challenge) {
   const err = formError();
   let recovery = false;
-  const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", required: true,
-    maxlength: "20", spellcheck: "false" });
+  const code = codeInput();
   const label = h("span", { text: "Code from your authenticator app" });
   const toggle = h("button", { type: "button", class: "btn text", text: "Use a recovery code instead",
     onclick: () => {
@@ -327,6 +333,10 @@ function renderMfa(challenge) {
       label.textContent = recovery ? "Recovery code" : "Code from your authenticator app";
       toggle.textContent = recovery ? "Use my authenticator app" : "Use a recovery code instead";
       code.inputMode = recovery ? "text" : "numeric";
+      // So a password manager doesn't put the app's code in here
+      code.id = code.name = recovery ? "recovery-code" : "totpcode";
+      code.autocomplete = recovery ? "off" : "one-time-code";
+      code.maxLength = recovery ? 40 : 7;
       code.value = "";
       code.focus();
     } });
@@ -463,8 +473,7 @@ async function totpSetup(box, onDone) {
     return;
   }
   const err = formError();
-  const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", required: true,
-    maxlength: "8" });
+  const code = codeInput();
   const grouped = setup.secret.replace(/(.{4})/g, "$1 ").trim();
   const form = onSubmit(h("form", {},
     h("p", {}, "1. In your authenticator app, add an account with this key ",

@@ -1,0 +1,2 @@
+Password managers can recognise the username, password and two-step code boxes when you sign in.
+The code box is ready to type in as soon as it shows.
